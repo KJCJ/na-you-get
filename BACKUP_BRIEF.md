@@ -93,13 +93,30 @@ me in your report if any of it is wrong.
    source of truth. Today the only copy of `backup.sh` is the one that dies with
    the SD card.
 
-4. Off-device copy. A backup on the same SD card dies with the SD card, so
-   step 3 is not "done" until the snapshot leaves the Pi. Add an rsync step to
-   Julian's PC over Tailscale (`rsync -a --delete` to a host read from
-   `NYG_BACKUP_REMOTE`; if it is unset, skip with a loud warning and keep the
-   local snapshot). Document the one-time SSH key setup in the README. If you
-   think a cloud target is the better call, say so in your report before
-   building it — do not add a paid service unilaterally.
+4. Off-device copy — **decided 16 Nov: two USB sticks, rotated weekly.**
+   Cloud is deferred until v1.0.9; there is no SSH server and no rsync target
+   on Julian's PC, and we are not adding a paid service today.
+
+   - **Stick A** stays plugged into the Pi. Every run mirrors the newest
+     snapshots onto it and verifies each file's sha256 against the manifest.
+   - **Stick B** lives away from the Pi. Swap A and B weekly; the swap is
+     manual, documented, and logged.
+   - Format: ext4, label `NYG_BACKUP`, mounted at `/mnt/nyg-backup` by UUID in
+     `/etc/fstab` with `nofail` and `x-systemd.device-timeout=10s`, so a
+     missing stick never blocks boot. Directory mode 700, owned by `random`.
+   - **A missing or unwritable stick is a failure, not a skip:** exit non-zero,
+     keep the local snapshot, record `offsite=error` in `last_run.json`, let the
+     unit go red. Never write "offsite" data to a path on the SD card.
+   - Encryption: plaintext on these two sticks is an **accepted risk** while the
+     user base is this small, because a lost passphrase is a worse failure than
+     a lost stick. Revisit before the cloud step and before IDs pass a few
+     dozen. Written down, not forgotten.
+   - The restore drill must read the DB and one KYC image **from the stick**,
+     not from the Pi's copy. A copy nobody has read back is a hypothesis.
+
+   If `sudo` on the Pi is interactive (it was for `systemctl restart`), prepare
+   the exact commands, stop, and hand them over — do not fake the mount, and do
+   not leave the stick half-set-up.
 
 5. `backend/README.md` — Pi install steps, manual restore procedure
    (`systemctl stop nayoutget`, swap the DB file, permissions, start), what

@@ -202,7 +202,7 @@ Mohamed (+23278538979).
 
 ```
 app        32fb41a   privacy-gate refusal in chat, pushed, Pages live
-backend    fb9cae6   gate, suspension, 13 live indexes, WAL, fallback 1.0.8
+backend    17296b0   gate, suspension, 13 indexes, WAL, backup system
 APK        v1.0.8    published 12 Nov
 GitHub     v1.0.8    Latest
 ```
@@ -259,13 +259,13 @@ p95 passes 2 s on the Pi.
 
 ## 8. THE NEXT PHASE
 
-- **BACKUPS — top priority, still not built (16 Nov, 17:00).** The *script* is
-  fixed and safe, but the *system* is not: cron-only (no timer), no
-  `last_run.json`, no retention, no off-device copy, no restore drill, and
-  `/home/random/backup.sh` exists only on the Pi — untracked. If the SD card
-  dies, the script that would restore us dies with it. Spec and the exact agent
-  brief: `BACKUP_BRIEF.md`. Security Agent owns it. **A copy that stays on the
-  same SD card is not a backup — off-device is part of "done".**
+- **BACKUPS — system live 16 Nov 17:07, off-device in progress.** Timer
+  `nyg-backup.timer` at 03:15 (user unit with lingering), `last_run.json`,
+  retention 14, restore drill passed, cron retired. Still open: the copy that
+  leaves the SD card (**two USB sticks, rotated weekly** — decided 16 Nov,
+  see `BACKUP_BRIEF.md`), KYC end-to-end restore drill, and plaintext-on-stick
+  as an accepted risk. Cloud + encryption deferred to v1.0.9. Alerting becomes
+  an admin-dashboard card reading `last_run.json`, in the QoL pass.
 - **Backend hardening (P2) — DONE 16 Nov** (`fb9cae6`). 13 live indexes created
   via `_ensure_schema()`, query plans went from `SCAN` to covering-index
   `SEARCH`, WAL on and persistent, `/version` fallback bumped to 1.0.8. The
