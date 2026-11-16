@@ -51,6 +51,9 @@ apk/*.apk
 # Backend lives in its own private repo (KJCJ/na-you-get-backend)
 backend/
 
+# Local throwaway test lab (backend gate tests, venv, logs)
+.gatelab/
+
 # Desktop targets - this project ships web and android only
 /linux/
 /macos/
