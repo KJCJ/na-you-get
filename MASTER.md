@@ -144,12 +144,18 @@ Fetches the live bundle, greps for the markers, exits 0 only if all are found.
 9. **Schema changes go through a boot migration, never by hand.** `create_all`
    creates missing *tables*, not missing *columns* or indexes. `is_suspended`
    had been added to the live database by hand, so the ORM never saw it and
-   suspension silently did nothing for months. Pattern is now
-   `_ensure_suspension_column()`: `PRAGMA table_info` then `ALTER TABLE`, once,
-   idempotent, safe on a fresh database and on the live one.
+   suspension silently did nothing for months. The pattern is now
+   `_ensure_schema()`: `PRAGMA table_info` for columns, `CREATE INDEX IF NOT
+   EXISTS` for indexes, and it only logs when it actually changed something.
+   Idempotent, safe on a fresh database and on the live one.
 10. **The analyze gate is `flutter analyze --no-fatal-infos`.** Plain
     `flutter analyze` exits 1 on ~130 pre-existing info lints with zero errors
     and zero warnings; `flutter build web` is still the real compile gate.
+11. **WAL is on, so never back up the database with `cp`.** The live DB runs
+    `journal_mode=wal`; a committed transaction can live entirely in the
+    `-wal` file. The old `backup.sh` did `cp` and would have produced an empty
+    or stale snapshot the first night after the switch. Backups use
+    `sqlite3.Connection.backup()` and must never copy `-wal`/`-shm` by hand.
 
 ---
 
@@ -173,11 +179,21 @@ Mohamed (+23278538979).
 1. `git push` from `C:\cyber\flutter_app`.
 2. Watch the GitHub Action go green (`gh run list --limit 1`).
 3. `.\scripts\verify_deploy.ps1 -Marker "..." -Wait 300`
+   Pick a marker that is compiled into the **bundle** (a Dart string). Backend
+   strings, such as the 403 refusal text, are never in `main.dart.js`.
+   The script needs a working TLS stack: under the sandbox, .NET `Invoke-
+   WebRequest` fails with "underlying connection was closed" while Python's
+   OpenSSL reaches the same URL fine. A red verify is not a failed deploy —
+   check with Python before diagnosing the deploy.
 4. **Bump the version** (`pubspec.yaml` + `appVersion` in `main.dart`), rebuild
-   the APK, copy to `NaYouGet.apk`, publish the release with `--latest`.
-5. Restart the Pi service to refresh the version cache if you want `/version`
-   to update immediately:
-   `kill $(systemctl show nayoutget.service -p MainPID --value)`, wait 15 s.
+   the APK, copy to `NaYouGet.apk`, publish the release with `--latest`, and
+   bump `_VERSION_FALLBACK` in `main.py` in the same release.
+5. Restart the Pi service to refresh the version cache. `systemctl restart`
+   is refused by polkit (interactive auth), so use the documented crash-restart:
+   `kill $(systemctl show nayoutget.service -p MainPID --value)`, wait 15 s,
+   then confirm `systemctl is-active` and that the journal shows
+   `Started server process`. `Restart=always` is what brings it back — if that
+   ever changes, this routine kills production.
 6. **Sync the backend** from the Pi to the private repo.
 
 ---
@@ -185,15 +201,22 @@ Mohamed (+23278538979).
 ## 6. CURRENT STATE (2026-11-16)
 
 ```
-app        82fe925   privacy-gate refusal in chat (web only so far)
-backend    09f2a7f   messaging privacy gate, real is_suspended column
+app        32fb41a   privacy-gate refusal in chat, pushed, Pages live
+backend    fb9cae6   gate, suspension, 13 live indexes, WAL, fallback 1.0.8
 APK        v1.0.8    published 12 Nov
 GitHub     v1.0.8    Latest
 ```
 
-The gate is **live on the Pi** (deployed 16 Nov, verified from the Tailscale
-URL: stranger `403`, shop owner `200`). Both repos are one commit ahead of
-GitHub until the pushes land.
+**Pi and both repos are in step at the SHAs above.** The gate is live and
+verified from the Tailscale URL (stranger `403`, shop owner `200`). WAL is on,
+`journal_mode=wal` across restarts. Pages run `43909644778` is the deploy that
+carries the snackbar (`Message not sent` marker present, 403 text correctly
+absent).
+
+Verification debt: the *second* backend deploy (`fb9cae6`) was not re-tested
+against the live API for the gate endpoints. Fixes A and B reached production
+only because they are ancestors of the deployed commit. Re-run the smoke test
+before trusting it.
 
 ---
 
@@ -219,21 +242,34 @@ A remembered gap is a lost gap; a written one gets closed.
 - **Seller spam:** shops and companies are cold-messageable by design, and there
   is no rate limit yet. This is the next abuse vector.
 
+### Query-shape debt (measured, deliberately not fixed)
+
+Indexes are in; these are structural, and no index fixes them:
+
+- `/messages/inbox` issues one unread `COUNT` per conversation (11 SELECTs at
+  live size) and returns every message ever exchanged, not a page.
+- `_shared_order` loads every matching order into Python and loops.
+- `conversation` returns 10 000+ hydrated ORM rows in the seeded test, which is
+  why indexing barely moved its wall time.
+
+Trigger for fixing: paginate before the first 1 000 users, or when inbox
+p95 passes 2 s on the Pi.
+
 ---
 
 ## 8. THE NEXT PHASE
 
-- **BACKUPS — top priority and now the blocker for everything else.**
-  Nothing backs up `/home/random/sierra_leone_app.db` or
-  `/home/random/private/kyc/`. One dead SD card and every real user, order and
-  KYC photo is gone. Spec and the exact agent brief: `BACKUP_BRIEF.md`.
-  Security Agent owns it. A copy that stays on the same SD card is not a
-  backup — off-device is part of "done". **No WAL switch until a verified
-  snapshot exists.**
-- **Backend hardening (P2).** Missing live indexes (messages, merchants,
-  appointments, shipments, employees, plus `orders.customer_id` /
-  `orders.driver_id` for the gate's cost), WAL mode, and the stale `/version`
-  fallback (`1.0.5`; 1.0.8 shipped). One deploy, after the backups exist.
+- **BACKUPS — top priority, still not built (16 Nov, 17:00).** The *script* is
+  fixed and safe, but the *system* is not: cron-only (no timer), no
+  `last_run.json`, no retention, no off-device copy, no restore drill, and
+  `/home/random/backup.sh` exists only on the Pi — untracked. If the SD card
+  dies, the script that would restore us dies with it. Spec and the exact agent
+  brief: `BACKUP_BRIEF.md`. Security Agent owns it. **A copy that stays on the
+  same SD card is not a backup — off-device is part of "done".**
+- **Backend hardening (P2) — DONE 16 Nov** (`fb9cae6`). 13 live indexes created
+  via `_ensure_schema()`, query plans went from `SCAN` to covering-index
+  `SEARCH`, WAL on and persistent, `/version` fallback bumped to 1.0.8. The
+  remaining performance work is query-shape, listed in §7.
 - **The walkthrough (oldest outstanding item).** A full end-to-end test on a
   real phone. Two things have **never** run on hardware:
   **zoom at 1.5×** and the **KYC photo picker**.

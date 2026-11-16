@@ -1,27 +1,42 @@
 # NYG — Backup Brief (top priority, 16 Nov 2026)
 
 Owner: NYG - Security & KYC
-Context: there is **no** automated backup of the live database or the KYC
-folder. If the Pi's SD card fails, every real user, order, booking and KYC
-photo is lost, permanently.
+Context: there is **no** verified backup system for the live database or the KYC
+folder. If the Pi's SD card fails, every real user, order, booking and KYC photo
+is lost, permanently.
+
+Status at 16 Nov 17:00 (read this before trusting the section below):
+
+- A nightly cron job exists: `0 3 * * * /home/random/backup.sh`. It has no
+  timer, no `last_run.json`, no retention, no off-device copy, no restore check,
+  and the script lives only on the Pi — untracked in git.
+- That script used `cp` until this afternoon. Under WAL (now on) that produced
+  an empty snapshot. It has been rewritten to use `Connection.backup()` and an
+  `integrity_check`, and one run under WAL passed. That is one run, not a system.
+- Baseline snapshot taken by the Backend agent:
+  `/home/random/backups/manual-2026-11-16T16-50-11Z/`, integrity ok.
 
 Give the agent exactly the prompt below. It is written to be pasted whole.
 
 ---
 
 You are **NYG - Security & KYC**. Build the backup system for the Raspberry Pi
-that runs the NYG backend. Nothing is backed up today: one dead SD card and
-every real user, order and KYC photo is gone. This is now the highest priority
-on the board, above the walkthrough.
+that runs the NYG backend. One dead SD card and every real user, order and KYC
+photo is gone. This is the highest priority on the board, above the walkthrough.
 
 Read `MASTER.md` first. Verify each fact below on the Pi before you rely on it
-(`ls -ld`, `systemctl cat nayoutget.service`, `sqlite3 --version`) and correct
+(`ls -ld`, `systemctl cat nayoutget.service`, `crontab -l -u random`) and correct
 me in your report if any of it is wrong.
 
 **Known facts**
 - Service: `nayoutget.service`, runs as user `random`.
-- Live DB: `/home/random/sierra_leone_app.db` (SQLite, default rollback
-  journal — not WAL).
+- Live DB: `/home/random/sierra_leone_app.db`, **WAL mode is on** since
+  16 Nov 17:00. Committed data can live entirely in the `-wal` file, so `cp` of
+  the `.db` alone is not a backup. Only `sqlite3.Connection.backup()` is safe;
+  never copy `-wal`/`-shm` by hand.
+- Existing backup script: `/home/random/backup.sh`, run by cron at 03:00, fixed
+  today to use `Connection.backup()`. It is not in git, has no monitoring and no
+  retention.
 - KYC files: `/home/random/private/kyc/`, flat `.jpg` files. These are ID
   photos: never in git, never under `/uploads`, never web-served.
 - Backend source on the Pi: `/home/random/main.py`, mirrored to the private
@@ -70,7 +85,13 @@ me in your report if any of it is wrong.
    a **systemd timer**, not cron: it survives reboots and its failures are
    visible in `systemctl list-timers`. Daily at 03:15,
    `RandomizedDelaySec=600`, `Persistent=true`, `User=random`, `Nice=10`,
-   `IOSchedulingClass=idle`, logs to journald.
+   `IOSchedulingClass=idle`, logs to journald. **Remove the 03:00 cron line in
+   the same change** — two schedulers fighting over the same directory and
+   retention policy is how a good snapshot gets pruned by a stale one.
+   The script itself must be committed (`backend/deploy/backup.sh`, or the
+   Python you write if you replace it): the Pi copy is a deploy target, not the
+   source of truth. Today the only copy of `backup.sh` is the one that dies with
+   the SD card.
 
 4. Off-device copy. A backup on the same SD card dies with the SD card, so
    step 3 is not "done" until the snapshot leaves the Pi. Add an rsync step to
