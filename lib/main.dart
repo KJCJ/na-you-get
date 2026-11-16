@@ -1443,6 +1443,10 @@ class MessageSession {
   /// expired session apart from a genuinely empty inbox.
   static bool lastCallWasUnauthorized = false;
 
+  /// Why the last send was refused, straight from the backend. The privacy
+  /// gate answers 403 with a readable reason, and the chat screen shows it.
+  static String? lastSendError;
+
   static Future<List<dynamic>> getInbox() async {
     lastCallWasUnauthorized = false;
     final user = await UserSession.load();
@@ -1493,6 +1497,7 @@ class MessageSession {
   static Future<bool> send(int recipientId, String text,
       {int? shopId, int? orderId, int? replyToMessageId}) async {
     lastCallWasUnauthorized = false;
+    lastSendError = null;
     final user = await UserSession.load();
     if (user == null) return false;
     try {
@@ -1515,6 +1520,14 @@ class MessageSession {
       if (res.statusCode == 401) {
         lastCallWasUnauthorized = true;
         return false;
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        try {
+          final d = jsonDecode(res.body);
+          if (d is Map && d['detail'] != null) {
+            lastSendError = d['detail'].toString();
+          }
+        } catch (_) {}
       }
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (_) {
@@ -4245,7 +4258,7 @@ class _ChatScreenState extends State<ChatScreen> {
       await _load();
       return;
     }
-    await MessageSession.send(
+    final sent = await MessageSession.send(
       widget.otherUserId!,
       text,
       shopId: widget.shopId,
@@ -4255,6 +4268,16 @@ class _ChatScreenState extends State<ChatScreen> {
     if (MessageSession.lastCallWasUnauthorized) {
       if (mounted) handleSessionExpired(context);
       return;
+    }
+    if (!sent && mounted) {
+      // The gate refused it: put the text back so nothing is lost.
+      _textController.text = text;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(MessageSession.lastSendError ?? 'Message not sent'),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
     await _load();
   }
