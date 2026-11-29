@@ -16869,7 +16869,9 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                   style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w800,
-                      color: _headerColour)),
+                      // Page text, not the header tint: on a pale shop theme
+                      // the tint made the price nearly invisible.
+                      color: _pageTextColour)),
             ],
           ),
           if (desc.isNotEmpty) ...[
