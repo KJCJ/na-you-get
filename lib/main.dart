@@ -10264,7 +10264,9 @@ class HelpGuideScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = userRoles(currentUser);
     final isAdmin = roles.contains('admin');
-    final isStaff = roles.contains('staff');
+    // Admins see every role's guide, the same way they already see the seller
+    // and worker tabs: they need to know what staff are allowed to do.
+    final showStaff = isAdmin || roles.contains('staff');
     final showSeller = isAdmin || roles.contains('seller');
     final showWorker = isAdmin || roles.contains('worker');
 
@@ -10272,7 +10274,7 @@ class HelpGuideScreen extends StatelessWidget {
       'Customer',
       if (showSeller) 'Seller',
       if (showWorker) 'Worker',
-      if (isStaff) 'Staff',
+      if (showStaff) 'Staff',
       if (isAdmin) 'Admin',
     ];
 
@@ -10298,7 +10300,7 @@ class HelpGuideScreen extends StatelessWidget {
             _helpTab(kHelpCustomer),
             if (showSeller) _helpTab(kHelpSeller),
             if (showWorker) _helpTab(kHelpWorker),
-            if (isStaff) _helpTab(kHelpStaff),
+            if (showStaff) _helpTab(kHelpStaff),
             if (isAdmin) _helpTab(kHelpAdmin),
           ],
         ),
