@@ -2343,7 +2343,7 @@ String _profileRoleLabel(Map<String, dynamic>? user) {
 // ==========================================
 // ROLE-BASED ONBOARDING
 // ==========================================
-const List<String> kRoleOrder = ['admin', 'seller', 'worker', 'customer'];
+const List<String> kRoleOrder = ['admin', 'staff', 'seller', 'worker', 'customer'];
 
 bool kFlagTrue(dynamic v) => v == true || v == 1 || v == '1' || v == 'true';
 
@@ -2365,7 +2365,13 @@ bool dashboardRole(Map<String, dynamic>? user) =>
 List<String> userRoles(Map<String, dynamic>? u) {
   if (u == null) return const ['customer'];
   final roles = <String>[];
-  if (kFlagTrue(u['is_admin'])) roles.add('admin');
+  // Admin wins: an admin who also carries is_staff is admin only, never both.
+  // Staff are a sub-admin role, so they are only ever 'staff'.
+  if (kFlagTrue(u['is_admin'])) {
+    roles.add('admin');
+  } else if (kFlagTrue(u['is_staff'])) {
+    roles.add('staff');
+  }
   if (kFlagTrue(u['is_seller'])) roles.add('seller');
   if (kFlagTrue(u['is_runner'])) roles.add('worker');
   if (roles.isEmpty) roles.add('customer');
@@ -2387,6 +2393,14 @@ const Map<String, List<OnboardingStep>> kOnboardingSteps = {
         'Check uploaded IDs and approve company applications. Nobody gets verified until you do.'),
     OnboardingStep(Icons.receipt_long, 'Monitor Invoices',
         'Track commission, mark payments received, and see what NYG has earned.'),
+  ],
+  'staff': [
+    OnboardingStep(Icons.people_outline, 'Look up Users',
+        'Search the user list and check anyone\'s ID status. You can view, not change.'),
+    OnboardingStep(Icons.badge_outlined, 'Approve IDs',
+        'Review the IDs in the KYC tab and approve or reject them.'),
+    OnboardingStep(Icons.business_outlined, 'Approve Companies',
+        'Check company applications and approve the ones that are ready.'),
   ],
   'seller': [
     OnboardingStep(Icons.add_business_outlined, 'Add Products',
@@ -10162,6 +10176,27 @@ const List<HelpFaq> kHelpWorker = [
   ]),
 ];
 
+/// Staff are the sub-admin role: review and approve only. Nothing here may
+/// promise a permission the server allow-list does not grant.
+const List<HelpFaq> kHelpStaff = [
+  HelpFaq(Icons.people_outline, 'Looking up users', [
+    'Search the user list and open anyone to check their ID status.',
+    'The list is read-only for staff. You cannot edit or remove accounts.',
+  ]),
+  HelpFaq(Icons.badge_outlined, 'KYC review', [
+    'Submitted IDs appear in the KYC tab.',
+    'Approve or reject with a reason. Only approved IDs unlock applications.',
+  ]),
+  HelpFaq(Icons.business_outlined, 'Companies', [
+    'Approve company applications before they can trade.',
+    'You cannot see company payroll - that stays with the owner.',
+  ]),
+  HelpFaq(Icons.lock_outline, 'What staff cannot do', [
+    'Delete or suspend accounts, reset passwords or change roles.',
+    'Earnings, invoices and support tickets are admin only.',
+  ]),
+];
+
 const List<HelpFaq> kHelpAdmin = [
   HelpFaq(Icons.people_outline, 'Users and roles', [
     'Grant or remove seller, worker and company manager roles.',
@@ -10229,6 +10264,7 @@ class HelpGuideScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = userRoles(currentUser);
     final isAdmin = roles.contains('admin');
+    final isStaff = roles.contains('staff');
     final showSeller = isAdmin || roles.contains('seller');
     final showWorker = isAdmin || roles.contains('worker');
 
@@ -10236,6 +10272,7 @@ class HelpGuideScreen extends StatelessWidget {
       'Customer',
       if (showSeller) 'Seller',
       if (showWorker) 'Worker',
+      if (isStaff) 'Staff',
       if (isAdmin) 'Admin',
     ];
 
@@ -10261,6 +10298,7 @@ class HelpGuideScreen extends StatelessWidget {
             _helpTab(kHelpCustomer),
             if (showSeller) _helpTab(kHelpSeller),
             if (showWorker) _helpTab(kHelpWorker),
+            if (isStaff) _helpTab(kHelpStaff),
             if (isAdmin) _helpTab(kHelpAdmin),
           ],
         ),
@@ -10501,24 +10539,30 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     super.didChangeDependencies();
     if (!_updateChecked) {
       _updateChecked = true;
-      _checkForUpdate();
+      // After the first frame: the update check must never delay first paint.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _checkForUpdate();
+      });
     }
   }
 
   Future<void> _checkForUpdate() async {
     try {
-      final res = await http.get(Uri.parse('$baseUrl/version'));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final data = jsonDecode(res.body);
-        final latest = data['version']?.toString() ?? appVersion;
-        if (!kIsWeb && isNewerVersion(latest, appVersion)) {
-          if (!mounted) return;
-          _showUpdateDialog(latest);
-        }
+      final res = await http
+          .get(Uri.parse('$baseUrl/version'))
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode < 200 || res.statusCode >= 300) return;
+      final data = jsonDecode(res.body);
+      final latest = data['version']?.toString() ?? appVersion;
+      if (!kIsWeb && isNewerVersion(latest, appVersion)) {
+        if (!mounted) return;
+        _showUpdateDialog(latest);
       }
     } catch (_) {
-        showNetworkError(context, 'data');
-      }
+      // Offline on launch is normal. The check is a background nicety, so a
+      // failure or timeout stays silent and nothing waits on it.
+      debugPrint('update check skipped: offline or unreachable');
+    }
   }
 
   void _showUpdateDialog(String latestVersion) {
