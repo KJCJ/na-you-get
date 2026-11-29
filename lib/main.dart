@@ -49,6 +49,22 @@ void showNetworkError(BuildContext context, String action) {
     ),
   );
 }
+
+/// Shown whenever the server answers 403 on a staff/admin screen. Kept as one
+/// string so the wording cannot drift between screens.
+const String kNoPermission = 'You do not have permission for that.';
+
+void showPermissionDenied(BuildContext context) {
+  debugPrint('403: permission denied');
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: const Text(kNoPermission),
+      backgroundColor: Colors.red.shade700,
+      duration: const Duration(seconds: 5),
+    ),
+  );
+}
 const String kZoomKey = 'nyg_zoom_level';
 
 /// Browser-style page zoom. 1.0 is untouched.
@@ -673,6 +689,7 @@ class UserSession {
   static const _photoKey = 'user_photo';
   static const _isSellerKey = 'user_is_seller';
   static const _isRunnerKey = 'user_is_runner';
+  static const _isStaffKey = 'user_is_staff';
 
   static Future<void> save(Map<String, dynamic> user, String token) async {
     final prefs = await SharedPreferences.getInstance();
@@ -688,6 +705,9 @@ class UserSession {
     }
     if (user['is_admin'] != null) {
       await prefs.setBool('user_is_admin', user['is_admin'] == 1 || user['is_admin'] == true);
+    }
+    if (user['is_staff'] != null) {
+      await prefs.setBool(_isStaffKey, user['is_staff'] == 1 || user['is_staff'] == true);
     }
     if (user['is_company_manager'] != null) {
       await prefs.setBool('user_is_company_manager',
@@ -723,6 +743,7 @@ class UserSession {
       'is_seller': prefs.getBool(_isSellerKey) ?? false,
       'is_runner': prefs.getBool(_isRunnerKey) ?? false,
       'is_admin': prefs.getBool('user_is_admin') ?? false,
+      'is_staff': prefs.getBool(_isStaffKey) ?? false,
       'is_company_manager':
           prefs.getBool('user_is_company_manager') ?? false,
       'vehicle_type': prefs.getString('user_vehicle_type'),
@@ -745,6 +766,7 @@ class UserSession {
     await prefs.remove(_isSellerKey);
     await prefs.remove(_isRunnerKey);
     await prefs.remove('user_is_admin');
+    await prefs.remove(_isStaffKey);
     await prefs.remove('user_is_company_manager');
     await prefs.remove('user_vehicle_type');
     await prefs.remove('user_is_online');
@@ -896,6 +918,16 @@ class UserSession {
         }
         if (user['is_admin'] != null) {
           await prefs.setBool('user_is_admin', user['is_admin'] == 1 || user['is_admin'] == true);
+        }
+        // Roles can change while signed in, so PUT /auth/me is written back
+        // too - not just login. Without this a freshly-promoted staff member
+        // keeps the old cached role until they sign out.
+        if (user['is_staff'] != null) {
+          await prefs.setBool(_isStaffKey, user['is_staff'] == 1 || user['is_staff'] == true);
+        }
+        if (user['is_company_manager'] != null) {
+          await prefs.setBool('user_is_company_manager',
+              user['is_company_manager'] == 1 || user['is_company_manager'] == true);
         }
         if (user['vehicle_type'] != null) {
           await prefs.setString('user_vehicle_type', user['vehicle_type']);
@@ -2300,8 +2332,9 @@ String formatChatTime(dynamic raw) {
 
 String _profileRoleLabel(Map<String, dynamic>? user) {
   if (user == null) return 'Guest';
-  final admin = user['is_admin'] == 1 || user['is_admin'] == true;
+  final admin = godMode(user);
   if (admin) return 'Admin';
+  if (staffOnly(user)) return 'Staff';
   if (isRunner(user)) return 'Job Worker';
   if (isSeller(user)) return 'Seller';
   return 'Customer';
@@ -2313,6 +2346,21 @@ String _profileRoleLabel(Map<String, dynamic>? user) {
 const List<String> kRoleOrder = ['admin', 'seller', 'worker', 'customer'];
 
 bool kFlagTrue(dynamic v) => v == true || v == 1 || v == '1' || v == 'true';
+
+/// God Mode. The only role allowed to delete or suspend accounts, reset
+/// passwords, change roles, and read earnings or support tickets.
+/// An admin who also carries is_staff is an admin: is_admin wins everywhere,
+/// so this is checked first by every caller and by both helpers below.
+bool godMode(Map<String, dynamic>? user) => kFlagTrue(user?['is_admin']);
+
+/// Staff approve KYC and companies and may read the user list. Nothing else.
+/// Always false for a God Mode account, even if the row also has is_staff.
+bool staffOnly(Map<String, dynamic>? user) =>
+    !godMode(user) && kFlagTrue(user?['is_staff']);
+
+/// Either dashboard role - the tile and the tab list key off this.
+bool dashboardRole(Map<String, dynamic>? user) =>
+    godMode(user) || staffOnly(user);
 
 List<String> userRoles(Map<String, dynamic>? u) {
   if (u == null) return const ['customer'];
@@ -2521,8 +2569,7 @@ void showAccountSheet(
     onRefreshUser?.call();
   }
 
-  final isAdmin = currentUser != null &&
-      (currentUser['is_admin'] == 1 || currentUser['is_admin'] == true);
+  final canOpenDashboard = dashboardRole(currentUser);
 
   Widget sectionHeader(String label) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
@@ -2740,7 +2787,7 @@ void showAccountSheet(
                   );
                 },
               ),
-              if (isSeller(currentUser) || isAdmin)
+              if (isSeller(currentUser) || canOpenDashboard)
               ListTile(
                 leading: const Icon(Icons.description_outlined),
                 title: const Text('My Invoices'),
@@ -2754,18 +2801,24 @@ void showAccountSheet(
                   );
                 },
               ),
-              if (currentUser != null && (currentUser['is_admin'] == 1 || currentUser['is_admin'] == true))
+              if (canOpenDashboard)
                 ListTile(
                   leading: const Icon(Icons.admin_panel_settings, color: kNyqGreen),
-                  title: const Text('Admin Dashboard'),
-                  subtitle: const Text('Users, invoices and earnings'),
+                  title: Text(godMode(currentUser)
+                      ? 'Admin Dashboard'
+                      : 'Staff Dashboard'),
+                  subtitle: Text(godMode(currentUser)
+                      ? 'Users, invoices and earnings'
+                      : 'KYC and company approvals'),
                   trailing: const Icon(Icons.chevron_right,
                       size: 18, color: Color(0xFFB0A89F)),
                   onTap: () {
                     Navigator.pop(ctx);
                     Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                      MaterialPageRoute(
+                          builder: (_) =>
+                              AdminDashboardScreen(currentUser: currentUser)),
                     );
                   },
                 ),
@@ -3445,8 +3498,9 @@ class _MessagesScreenState extends State<MessagesScreen> {
       return db2.compareTo(da);
     });
 
-    final isAdmin = widget.currentUser['is_admin'] == 1 ||
-        widget.currentUser['is_admin'] == true;
+    // Support tickets stay God Mode only: staff must never see them, and the
+    // server 403s the whole /support/* family for staff.
+    final isAdmin = godMode(widget.currentUser);
     if (isAdmin) {
       // Each person who messaged NYG Support is a separate ticket.
       // Insert newest-first at the TOP: appending after the sort buried
@@ -5364,42 +5418,88 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   }
 }
 
-class AdminDashboardScreen extends StatelessWidget {
-  const AdminDashboardScreen({super.key});
+class AdminDashboardScreen extends StatefulWidget {
+  /// The caller's own row, so the right tab list is built on the first frame.
+  /// Falls back to the saved session if this screen is ever opened without it.
+  final Map<String, dynamic>? currentUser;
+  const AdminDashboardScreen({super.key, this.currentUser});
+
+  @override
+  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
+}
+
+class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
+  Map<String, dynamic>? _me;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _me = widget.currentUser;
+    _loaded = _me != null;
+    if (!_loaded) _loadSession();
+  }
+
+  Future<void> _loadSession() async {
+    final user = await UserSession.load();
+    if (!mounted) return;
+    setState(() {
+      _me = user;
+      _loaded = true;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (!_loaded) {
+      return const Scaffold(
+        backgroundColor: kNyqSand,
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    final god = godMode(_me);
+
+    // God Mode keeps all six tabs. Staff get only the three the server lets
+    // them use: Invoices, Shops and Overview are never built, so they cannot
+    // be swiped into and cannot fire an admin-only request.
+    final tabs = <Tab>[
+      const Tab(text: 'Users', icon: Icon(Icons.people_outline)),
+      if (god) ...[
+        const Tab(text: 'Invoices', icon: Icon(Icons.receipt_long)),
+        const Tab(text: 'Shops', icon: Icon(Icons.storefront_outlined)),
+      ],
+      const Tab(text: 'Companies', icon: Icon(Icons.business_outlined)),
+      const Tab(text: 'KYC', icon: Icon(Icons.badge_outlined)),
+      if (god)
+        const Tab(text: 'Overview', icon: Icon(Icons.insights_outlined)),
+    ];
+    final views = <Widget>[
+      AdminUsersScreen(embedded: true, currentUser: _me),
+      if (god) ...[
+        const InvoicesScreen(isAdmin: true, embedded: true),
+        const AdminShopsScreen(embedded: true),
+      ],
+      const AdminCompaniesScreen(embedded: true),
+      const AdminKycScreen(embedded: true),
+      if (god) const AdminEarningsScreen(embedded: true),
+    ];
+
     return DefaultTabController(
-      length: 6,
+      length: tabs.length,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Admin Dashboard'),
-          bottom: const TabBar(
+          title: Text(god ? 'Admin Dashboard' : 'Staff Dashboard'),
+          bottom: TabBar(
             // Six tabs no longer fit on a phone, so the bar scrolls.
             isScrollable: true,
             tabAlignment: TabAlignment.start,
             labelColor: kNyqGreen,
             indicatorColor: kNyqGreen,
-            tabs: [
-              Tab(text: 'Users', icon: Icon(Icons.people_outline)),
-              Tab(text: 'Invoices', icon: Icon(Icons.receipt_long)),
-              Tab(text: 'Shops', icon: Icon(Icons.storefront_outlined)),
-          Tab(text: 'Companies', icon: Icon(Icons.business_outlined)),
-              Tab(text: 'KYC', icon: Icon(Icons.badge_outlined)),
-              Tab(text: 'Overview', icon: Icon(Icons.insights_outlined)),
-            ],
+            tabs: tabs,
           ),
         ),
-        body: const TabBarView(
-          children: [
-            AdminUsersScreen(embedded: true),
-            InvoicesScreen(isAdmin: true, embedded: true),
-            AdminShopsScreen(embedded: true),
-          AdminCompaniesScreen(embedded: true),
-            AdminKycScreen(embedded: true),
-            AdminEarningsScreen(embedded: true),
-          ],
-        ),
+        body: TabBarView(children: views),
       ),
     );
   }
@@ -5440,19 +5540,25 @@ class _AdminKycScreenState extends State<AdminKycScreen> {
         Uri.parse('$baseUrl/admin/kyc'),
         headers: await _headers(),
       ).timeout(const Duration(seconds: 10));
+      if (!mounted) return;
       if (res.statusCode >= 200 && res.statusCode < 300) {
-        if (mounted) {
-          setState(() {
-            _rows = jsonDecode(res.body) as List;
-            _loading = false;
-          });
-        }
+        setState(() {
+          _rows = jsonDecode(res.body) as List;
+          _loading = false;
+        });
         return;
       }
+      if (res.statusCode == 403) showPermissionDenied(context);
     } catch (_) {
       if (mounted) showNetworkError(context, 'KYC submissions');
     }
-    if (mounted) setState(() => _loading = false);
+    if (mounted) {
+      setState(() {
+        // Never leave a stale submission on screen after a refusal.
+        _rows = [];
+        _loading = false;
+      });
+    }
   }
 
   @override
@@ -5677,9 +5783,13 @@ class _AdminKycReviewScreenState extends State<AdminKycReviewScreen> {
       } else {
         setState(() => _saving = false);
         String msg = 'Could not save the decision';
-        try {
-          msg = (jsonDecode(res.body)['detail'] ?? msg).toString();
-        } catch (_) {}
+        if (res.statusCode == 403) {
+          msg = kNoPermission;
+        } else {
+          try {
+            msg = (jsonDecode(res.body)['detail'] ?? msg).toString();
+          } catch (_) {}
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(msg), backgroundColor: Colors.red.shade700),
         );
@@ -5994,6 +6104,7 @@ class _AdminCompaniesScreenState extends State<AdminCompaniesScreen> {
         }
         return;
       }
+      if (res.statusCode == 403 && mounted) showPermissionDenied(context);
     } catch (_) {
         showNetworkError(context, 'company details');
       }
@@ -6020,8 +6131,10 @@ class _AdminCompaniesScreenState extends State<AdminCompaniesScreen> {
         await _fetch();
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Could not approve'),
+          SnackBar(
+              content: Text(res.statusCode == 403
+                  ? kNoPermission
+                  : 'Could not approve'),
               backgroundColor: Colors.red),
         );
       }
@@ -6163,7 +6276,11 @@ class _AdminCompaniesScreenState extends State<AdminCompaniesScreen> {
 
 class AdminUsersScreen extends StatefulWidget {
   final bool embedded;
-  const AdminUsersScreen({super.key, this.embedded = false});
+
+  /// The caller's own row. Staff and God Mode share this screen; the role
+  /// decides which actions are built at all.
+  final Map<String, dynamic>? currentUser;
+  const AdminUsersScreen({super.key, this.embedded = false, this.currentUser});
 
   @override
   State<AdminUsersScreen> createState() => _AdminUsersScreenState();
@@ -6175,11 +6292,21 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
   bool _loading = true;
   bool _pendingOnly = false;
   Timer? _debounce;
+  Map<String, dynamic>? _me;
+
+  bool get _god => godMode(_me);
 
   @override
   void initState() {
     super.initState();
+    _me = widget.currentUser;
     _fetch();
+    if (_me == null) _loadMe();
+  }
+
+  Future<void> _loadMe() async {
+    final user = await UserSession.load();
+    if (mounted) setState(() => _me = user);
   }
 
   @override
@@ -6214,12 +6341,15 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       ).timeout(const Duration(seconds: 8));
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final fresh = Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+        // Keep _me in step: a role revoked mid-session must hide the buttons
+        // on the next build, not after a sign-out.
+        _me = fresh;
         await UserSession.save(fresh, token);
       }
     } catch (_) {}
   }
 
-  Future<void> _fetch() async {
+  Future<void> _fetch({bool quiet = false}) async {
     setState(() => _loading = true);
     await _refreshRoles();
     var result = <dynamic>[];
@@ -6231,20 +6361,24 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
           .timeout(const Duration(seconds: 12));
       if (res.statusCode >= 200 && res.statusCode < 300) {
         result = jsonDecode(res.body) as List;
-      } else if (mounted) {
-        final expired = res.statusCode == 401 || res.statusCode == 403;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(expired
-                ? 'Session expired - please sign out and back in.'
-                : 'Could not load users (${res.statusCode}).'),
-            backgroundColor: Colors.red.shade700,
-            duration: const Duration(seconds: 6),
-          ),
-        );
+      } else if (mounted && !quiet) {
+        if (res.statusCode == 403) {
+          // Not a transport error: the session is fine, the role is not.
+          showPermissionDenied(context);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(res.statusCode == 401
+                  ? 'Session expired - please sign out and back in.'
+                  : 'Could not load users (${res.statusCode}).'),
+              backgroundColor: Colors.red.shade700,
+              duration: const Duration(seconds: 6),
+            ),
+          );
+        }
       }
     } catch (_) {
-        showNetworkError(context, 'users');
+        if (!quiet) showNetworkError(context, 'users');
       }
     if (!mounted) return;
     setState(() {
@@ -6261,6 +6395,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
   Future<bool> _send(String method, String path,
       [Map<String, dynamic>? body]) async {
     var ok = false;
+    var denied = false;
     var msg = 'Network error. Please try again.';
     try {
       final headers = {...await _headers(), 'Content-Type': 'application/json'};
@@ -6282,6 +6417,11 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       ok = res.statusCode >= 200 && res.statusCode < 300;
       if (ok) {
         msg = 'Done';
+      } else if (res.statusCode == 403) {
+        // A staff account tried an admin-only action. Say so plainly and
+        // re-sync, so a row that no longer matches the server cannot linger.
+        msg = kNoPermission;
+        denied = true;
       } else {
         try {
           msg = (jsonDecode(res.body)['detail'] ?? 'Action failed').toString();
@@ -6298,6 +6438,11 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         backgroundColor: ok ? kNyqGreen : Colors.red.shade800,
       ));
     }
+    if (denied && mounted) {
+      // Quiet re-read: the permission snackbar is already on screen, and the
+      // list must not keep showing an action the server just refused.
+      await _fetch(quiet: true);
+    }
     return ok;
   }
 
@@ -6306,8 +6451,10 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     final isSeller = u['is_seller'] == 1;
     final isRunner = u['is_runner'] == 1;
     final isSuspended = u['is_suspended'] == 1;
+    final isStaffUser = u['is_staff'] == 1;
     final pendingRole = (u['pending_role'] ?? '').toString();
     final isCompanyManager = (u['is_company_manager'] ?? 0) == 1;
+    final god = _god;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -6326,117 +6473,266 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
             Text(u['phone_number'].toString(),
                 style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
             const SizedBox(height: 12),
+            // Read-only for everyone: staff need to see the ID state and can
+            // open the review, but cannot change anything here.
+            _kycStatusRow((u['kyc_status'] ?? 'none').toString()),
             ListTile(
-              leading: const Icon(Icons.lock_reset),
-              title: const Text('Reset Password'),
+              leading: const Icon(Icons.badge_outlined),
+              title: const Text('View KYC'),
+              subtitle: const Text('Open the ID review for this person'),
               onTap: () {
                 Navigator.pop(ctx);
-                _resetPassword(id);
+                _openKycFor(u);
               },
             ),
-            ListTile(
-              leading: const Icon(Icons.storefront),
-              tileColor: (!isSeller && pendingRole == 'seller')
-                  ? Colors.orange.withValues(alpha: 0.10)
-                  : null,
-              title: Text(isSeller ? 'Remove Seller' : 'Make Seller'),
-              subtitle: (!isSeller && pendingRole == 'seller')
-                  ? Text('Applied - awaiting your approval',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.orange.shade800))
-                  : null,
-              onTap: () async {
-                Navigator.pop(ctx);
-                final done = await _send('PUT', '/admin/users/$id/roles',
-                    {'is_seller': isSeller ? 0 : 1});
-                if (done) await _fetch();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.directions_run),
-              tileColor: (!isRunner && pendingRole == 'runner')
-                  ? Colors.orange.withValues(alpha: 0.10)
-                  : null,
-              title: Text(isRunner ? 'Remove Job Worker' : 'Make Job Worker'),
-              subtitle: (!isRunner && pendingRole == 'runner')
-                  ? Text('Applied - awaiting your approval',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.orange.shade800))
-                  : null,
-              onTap: () async {
-                Navigator.pop(ctx);
-                final done = await _send('PUT', '/admin/users/$id/roles',
-                    {'is_runner': isRunner ? 0 : 1});
-                if (done) await _fetch();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.business_center_outlined),
-              title: Text(isCompanyManager
-                  ? 'Remove Company Manager'
-                  : 'Make Company Manager'),
-              subtitle: Text(
-                  isCompanyManager
-                      ? 'Can register companies without approval'
-                      : 'Lets them create companies immediately',
-                  style: const TextStyle(fontSize: 11)),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final done = await _send('PUT', '/admin/users/$id/roles',
-                    {'is_company_manager': isCompanyManager ? 0 : 1});
-                if (done) await _fetch();
-              },
-            ),
-            ListTile(
-              leading: Icon(isSuspended
-                  ? Icons.play_circle_outline
-                  : Icons.pause_circle_outline),
-              title: Text(isSuspended ? 'Unsuspend' : 'Suspend'),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final done = await _send('PUT', '/admin/users/$id/suspend',
-                    {'suspended': !isSuspended});
-                if (done) await _fetch();
-              },
-            ),
-            const Divider(),
-            ListTile(
-              leading: const Icon(Icons.delete_forever, color: Colors.red),
-              title: const Text('Delete Account',
-                  style: TextStyle(
-                      color: Colors.red, fontWeight: FontWeight.w700)),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final confirmed = await showDialog<bool>(
-                  context: context,
-                  builder: (c) => AlertDialog(
-                    title: const Text('Delete Account?'),
-                    content: Text('Permanently remove ${u['name']}?'),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(c, false),
-                          child: const Text('Cancel')),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                            backgroundColor: Colors.red.shade900),
-                        onPressed: () => Navigator.pop(c, true),
-                        child: const Text('Delete'),
-                      ),
-                    ],
-                  ),
-                );
-                if (confirmed == true) {
-                  final done = await _send('DELETE', '/admin/users/$id');
+            // Everything below is God Mode only. For staff these tiles are
+            // not built at all - not greyed out - so a staff sheet has no
+            // action the server would refuse.
+            if (god) ...[
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.lock_reset),
+                title: const Text('Reset Password'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _resetPassword(id);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.storefront),
+                tileColor: (!isSeller && pendingRole == 'seller')
+                    ? Colors.orange.withValues(alpha: 0.10)
+                    : null,
+                title: Text(isSeller ? 'Remove Seller' : 'Make Seller'),
+                subtitle: (!isSeller && pendingRole == 'seller')
+                    ? Text('Applied - awaiting your approval',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.orange.shade800))
+                    : null,
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final done = await _send('PUT', '/admin/users/$id/roles',
+                      {'is_seller': isSeller ? 0 : 1});
                   if (done) await _fetch();
-                }
-              },
-            ),
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.directions_run),
+                tileColor: (!isRunner && pendingRole == 'runner')
+                    ? Colors.orange.withValues(alpha: 0.10)
+                    : null,
+                title: Text(isRunner ? 'Remove Job Worker' : 'Make Job Worker'),
+                subtitle: (!isRunner && pendingRole == 'runner')
+                    ? Text('Applied - awaiting your approval',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.orange.shade800))
+                    : null,
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final done = await _send('PUT', '/admin/users/$id/roles',
+                      {'is_runner': isRunner ? 0 : 1});
+                  if (done) await _fetch();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.business_center_outlined),
+                title: Text(isCompanyManager
+                    ? 'Remove Company Manager'
+                    : 'Make Company Manager'),
+                subtitle: Text(
+                    isCompanyManager
+                        ? 'Can register companies without approval'
+                        : 'Lets them create companies immediately',
+                    style: const TextStyle(fontSize: 11)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final done = await _send('PUT', '/admin/users/$id/roles',
+                      {'is_company_manager': isCompanyManager ? 0 : 1});
+                  if (done) await _fetch();
+                },
+              ),
+              ListTile(
+                leading: Icon(isSuspended
+                    ? Icons.play_circle_outline
+                    : Icons.pause_circle_outline),
+                title: Text(isSuspended ? 'Unsuspend' : 'Suspend'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final done = await _send('PUT', '/admin/users/$id/suspend',
+                      {'suspended': !isSuspended});
+                  if (done) await _fetch();
+                },
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.delete_forever, color: Colors.red),
+                title: const Text('Delete Account',
+                    style: TextStyle(
+                        color: Colors.red, fontWeight: FontWeight.w700)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (c) => AlertDialog(
+                      title: const Text('Delete Account?'),
+                      content: Text('Permanently remove ${u['name']}?'),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(c, false),
+                            child: const Text('Cancel')),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                              backgroundColor: Colors.red.shade900),
+                          onPressed: () => Navigator.pop(c, true),
+                          child: const Text('Delete'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed == true) {
+                    final done = await _send('DELETE', '/admin/users/$id');
+                    if (done) await _fetch();
+                  }
+                },
+              ),
+              const Divider(),
+              ListTile(
+                leading: Icon(isStaffUser
+                    ? Icons.remove_moderator_outlined
+                    : Icons.verified_user_outlined),
+                title: Text(isStaffUser ? 'Remove Staff' : 'Make Staff'),
+                subtitle: const Text(
+                    'Approves KYC and company applications only'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final confirmed = await _confirmStaffChange(u, isStaffUser);
+                  if (confirmed != true) return;
+                  final done = await _send('PUT', '/admin/users/$id/roles',
+                      {'is_staff': isStaffUser ? 0 : 1});
+                  if (done) await _fetch();
+                },
+              ),
+            ],
           ],
         ),
+      ),
+    );
+  }
+
+  /// One line of ID state, used by the sheet for both roles.
+  Widget _kycStatusRow(String status) {
+    final label = status == 'approved'
+        ? 'ID verified'
+        : status == 'submitted'
+            ? 'ID under review'
+            : status == 'rejected'
+                ? 'ID rejected'
+                : 'No ID on file';
+    final colour = status == 'approved'
+        ? kNyqGreen
+        : status == 'submitted'
+            ? Colors.orange.shade800
+            : status == 'rejected'
+                ? Colors.red.shade700
+                : Colors.grey.shade600;
+    return ListTile(
+      leading: Icon(Icons.badge_outlined, color: colour),
+      title: const Text('KYC status'),
+      subtitle: Text(label,
+          style: TextStyle(color: colour, fontWeight: FontWeight.w700)),
+    );
+  }
+
+  /// Opens the existing review screen for this person's newest KYC record.
+  /// Nothing new is built: /admin/kyc already returns user_id per row, and
+  /// status=all is used so an approved or rejected ID can still be viewed.
+  Future<void> _openKycFor(Map<String, dynamic> u) async {
+    final id = (u['id'] as num).toInt();
+    final name = (u['name'] ?? 'this user').toString();
+    try {
+      final res = await http.get(
+        Uri.parse('$baseUrl/admin/kyc?status=all'),
+        headers: await _headers(),
+      ).timeout(const Duration(seconds: 12));
+      if (!mounted) return;
+      if (res.statusCode == 403) {
+        showPermissionDenied(context);
+        return;
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text('Could not load KYC (${res.statusCode}).'),
+              backgroundColor: Colors.red.shade700),
+        );
+        return;
+      }
+      Map<String, dynamic>? match;
+      for (final r in jsonDecode(res.body) as List) {
+        final row = Map<String, dynamic>.from(r as Map);
+        if ((row['user_id'] as num?)?.toInt() == id) {
+          match ??= row; // newest first from the API
+        }
+      }
+      final record = match;
+      if (record == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$name has no KYC submission.')),
+        );
+        return;
+      }
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) => AdminKycReviewScreen(record: record)),
+      );
+      if (mounted) await _fetch();
+    } catch (_) {
+      if (mounted) showNetworkError(context, 'KYC submissions');
+    }
+  }
+
+  /// God Mode confirms what staff can and cannot do before granting it.
+  Future<bool?> _confirmStaffChange(
+      Map<String, dynamic> u, bool currentlyStaff) {
+    final name = (u['name'] ?? 'This person').toString();
+    final making = !currentlyStaff;
+    final colour = making ? kNyqGreen : Colors.red.shade800;
+    return showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(making ? 'Make $name staff?' : 'Remove staff access?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(making ? '$name will be able to:' : 'They lose access to:'),
+            const SizedBox(height: 6),
+            const Text('- approve KYC submissions'),
+            const Text('- approve companies'),
+            const SizedBox(height: 12),
+            const Text('Staff cannot:',
+                style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            const Text('- delete or suspend accounts'),
+            const Text('- reset passwords or change roles'),
+            const Text('- see earnings, invoices or support tickets'),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: colour),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(making ? 'Make Staff' : 'Remove Staff'),
+          ),
+        ],
       ),
     );
   }
@@ -6574,13 +6870,15 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         : _users;
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _createUser,
-        backgroundColor: kNyqAccent,
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.person_add_alt_1),
-        label: const Text('Create User'),
-      ),
+      floatingActionButton: _god
+          ? FloatingActionButton.extended(
+              onPressed: _createUser,
+              backgroundColor: kNyqAccent,
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.person_add_alt_1),
+              label: const Text('Create User'),
+            )
+          : null,
       body: Column(
         children: [
           Padding(
@@ -6667,6 +6965,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                                 (u['pending_role'] ?? '').toString();
                             final roles = <String>[
                               if (u['is_admin'] == 1) 'Admin',
+                              if (u['is_staff'] == 1) 'STAFF',
                               if (u['is_seller'] == 1) 'Seller',
                               if (u['is_runner'] == 1) 'Runner',
                             ];
@@ -7581,7 +7880,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       _flag(widget.currentUser?['is_seller']) ||
       _flag(widget.currentUser?['is_runner']) ||
       _flag(widget.currentUser?['is_company_manager']) ||
-      _flag(widget.currentUser?['is_admin']);
+      godMode(widget.currentUser);
 
   String? get _pendingRole {
     final v = (widget.currentUser?['pending_role'] ?? '').toString().trim();
@@ -8054,8 +8353,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ],
               ),
             ],
-            if (widget.currentUser?['is_admin'] == 1 ||
-                widget.currentUser?['is_admin'] == true) ...[
+            if (dashboardRole(widget.currentUser)) ...[
               const SizedBox(height: 18),
               Container(
                 decoration: BoxDecoration(
@@ -8077,19 +8375,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       horizontal: 16, vertical: 4),
                   leading: const Icon(Icons.admin_panel_settings,
                       color: Colors.white),
-                  title: const Text('Admin Dashboard',
-                      style: TextStyle(
+                  title: Text(
+                      godMode(widget.currentUser)
+                          ? 'Admin Dashboard'
+                          : 'Staff Dashboard',
+                      style: const TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.w800,
                           fontSize: 15)),
-                  subtitle: const Text('Users, invoices and overview',
-                      style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  subtitle: Text(
+                      godMode(widget.currentUser)
+                          ? 'Users, invoices and overview'
+                          : 'KYC and company approvals',
+                      style: const TextStyle(
+                          color: Colors.white70, fontSize: 12)),
                   trailing: const Icon(Icons.chevron_right,
                       color: Colors.white, size: 18),
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const AdminDashboardScreen()),
+                        builder: (_) => AdminDashboardScreen(
+                            currentUser: widget.currentUser)),
                   ),
                 ),
               ),
