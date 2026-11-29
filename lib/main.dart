@@ -1986,133 +1986,6 @@ Future<void> sendApplication(String subject, List<String> lines) async {
   await MessageSession.send(kAdminUserId, buffer.toString());
 }
 
-Future<void> showSellerApplicationDialog(
-    BuildContext context, Map<String, dynamic> user,
-    {VoidCallback? onDone}) async {
-  final business = TextEditingController();
-  final city = TextEditingController(text: 'Freetown');
-
-  final phone = TextEditingController(
-      text: (user['phone_number'] ?? '').toString());
-  bool? kycOk;
-  var category = 'Fashion';
-  const categories = [
-    'Fashion',
-    'Food',
-    'Electronics',
-    'Home',
-    'Beauty',
-    'Services',
-    'Other',
-  ];
-  var busy = false;
-
-  await showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (dialogCtx) => StatefulBuilder(
-      builder: (dialogContext, setDialogState) => AlertDialog(
-        backgroundColor: Colors.white,
-        insetPadding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24)),
-        title: const Text('Apply to be a Seller'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: business,
-                decoration: const InputDecoration(
-                    labelText: 'Shop Name',
-                    border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: category,
-                decoration: const InputDecoration(
-                    labelText: 'Shop Category',
-                    border: OutlineInputBorder()),
-                items: categories
-                    .map((c) =>
-                        DropdownMenuItem(value: c, child: Text(c)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setDialogState(() => category = v);
-                },
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: city,
-                decoration: const InputDecoration(
-                    labelText: 'Shop Address / City (optional)',
-                    border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 10),
-              KycGate(
-                  onChanged: (v) => setDialogState(() => kycOk = v)),
-              const SizedBox(height: 10),
-              TextField(
-                controller: phone,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(
-                    labelText: 'Phone Number',
-                    border: OutlineInputBorder()),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: busy ? null : () => Navigator.pop(dialogCtx),
-              child: const Text('Cancel')),
-          FilledButton(
-            onPressed: (busy || kycOk != true)
-                ? null
-                : () async {
-                    if (business.text.trim().isEmpty) {
-                      ScaffoldMessenger.of(dialogContext).showSnackBar(
-                        const SnackBar(
-                            content: Text(
-                                'Please fill in the shop name and what you sell')),
-                      );
-                      return;
-                    }
-                    setDialogState(() => busy = true);
-                    await sendApplication('SELLER APPLICATION', [
-                      'Business: ' + business.text.trim(),
-                      'Category: ' + category,
-                      'City/Address: ' + city.text.trim(),
-                      'Phone: ' + phone.text.trim(),
-                      'Account ID: ${user['id']}',
-                    ]);
-                    await UserSession.update({'pending_role': 'seller'});
-                    onDone?.call();
-                    if (!dialogCtx.mounted) return;
-                    Navigator.pop(dialogCtx);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                            'Application sent. We will review it shortly.'),
-                        backgroundColor: kNyqGreen,
-                      ),
-                    );
-                  },
-            child: busy
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Colors.white))
-                : const Text('Submit'),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
 Future<void> showWorkerApplicationDialog(
     BuildContext context, Map<String, dynamic> user,
     {VoidCallback? onDone}) async {
@@ -8393,6 +8266,539 @@ class _EditableAvatarState extends State<EditableAvatar> {
   }
 }
 
+// ==========================================
+// REGISTER A BUSINESS (single entry point)
+// ==========================================
+
+const List<String> kBusinessTypes = [
+  'retail',
+  'food',
+  'hotel',
+  'services',
+  'logistics',
+];
+
+String businessTypeLabel(String t) {
+  switch (t) {
+    case 'retail':
+      return 'Retail / Shop';
+    case 'food':
+      return 'Food / Restaurant';
+    case 'hotel':
+      return 'Hotel';
+    case 'services':
+      return 'Services';
+    case 'logistics':
+      return 'Logistics';
+  }
+  return t;
+}
+
+IconData businessTypeIcon(String t) {
+  switch (t) {
+    case 'retail':
+      return Icons.storefront_outlined;
+    case 'food':
+      return Icons.restaurant_outlined;
+    case 'hotel':
+      return Icons.hotel_outlined;
+    case 'services':
+      return Icons.handyman_outlined;
+    case 'logistics':
+      return Icons.local_shipping_outlined;
+  }
+  return Icons.business_outlined;
+}
+
+class RegisterBusinessScreen extends StatefulWidget {
+  final Map<String, dynamic>? currentUser;
+  const RegisterBusinessScreen({super.key, this.currentUser});
+
+  @override
+  State<RegisterBusinessScreen> createState() =>
+      _RegisterBusinessScreenState();
+}
+
+class _RegisterBusinessScreenState extends State<RegisterBusinessScreen> {
+  static const int kSteps = 3;
+
+  int _step = 0;
+  String _type = 'retail';
+  final _name = TextEditingController();
+  final _city = TextEditingController(text: 'Freetown');
+  final _desc = TextEditingController();
+  String _retailCategory = 'Fashion';
+  LatLng? _pin;
+
+  String _kyc = 'none';
+  bool _kycChecked = false;
+  bool _submitting = false;
+  bool _done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkKyc();
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _city.dispose();
+    _desc.dispose();
+    super.dispose();
+  }
+
+  Future<void> _checkKyc() async {
+    final s = await platformKycStatus();
+    if (!mounted) return;
+    setState(() {
+      _kyc = s;
+      _kycChecked = true;
+    });
+  }
+
+  bool get _kycApproved => _kyc == 'approved';
+  bool get _needsCity => _type != 'logistics';
+  bool get _isRetail => _type == 'retail';
+  bool get _showsBookings => _type == 'hotel' || _type == 'services';
+
+  String? _nameError() {
+    if (_name.text.trim().isEmpty) return 'Enter a business name';
+    return null;
+  }
+
+  void _next() {
+    if (_step == 1 && _nameError() != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_nameError()!)),
+      );
+      return;
+    }
+    setState(() => _step = (_step + 1).clamp(0, kSteps - 1));
+  }
+
+  Future<void> _pickPin() async {
+    final picked = await Navigator.push<LatLng>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ShopLocationPickerScreen(initial: _pin),
+      ),
+    );
+    if (picked != null && mounted) setState(() => _pin = picked);
+  }
+
+  Future<void> _submit() async {
+    setState(() => _submitting = true);
+    final body = <String, dynamic>{
+      // The contract wants the lowercase type, not the label.
+      'business_type': _type,
+      'name': _name.text.trim(),
+      if (_desc.text.trim().isNotEmpty) 'description': _desc.text.trim(),
+      if (_needsCity && _city.text.trim().isNotEmpty)
+        'city': _city.text.trim(),
+      if (_pin != null) 'latitude': _pin!.latitude,
+      if (_pin != null) 'longitude': _pin!.longitude,
+      if (_isRetail) 'category': _retailCategory,
+      // accept_bookings is deliberately not sent: hotels and services take
+      // bookings by definition and the server sets it for them.
+    };
+    try {
+      final user = await UserSession.load();
+      final res = await http.post(
+        Uri.parse('$baseUrl/business/register'),
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'Authorization': 'Bearer ${user?['token'] ?? ''}',
+        },
+        body: jsonEncode(body),
+      ).timeout(const Duration(seconds: 15));
+      if (!mounted) return;
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        setState(() {
+          _submitting = false;
+          _done = true;
+        });
+        return;
+      }
+      setState(() => _submitting = false);
+      // 400/409 carry the real reason (duplicate name, bad type). Show it
+      // word for word, stay on this step, keep every field as typed.
+      String msg = 'Could not submit (${res.statusCode}).';
+      try {
+        final detail = jsonDecode(res.body)['detail'];
+        if (detail != null) msg = detail.toString();
+      } catch (_) {}
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 6),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      showNetworkError(context, 'your business');
+    }
+  }
+
+  Widget _progress() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              for (var i = 0; i < kSteps; i++) ...[
+                Expanded(
+                  child: Container(
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: i <= _step ? kNyqGreen : const Color(0xFFE0DAD2),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                if (i < kSteps - 1) const SizedBox(width: 6),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text('Step ${_step + 1} of $kSteps',
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+        ],
+      ),
+    );
+  }
+
+  Widget _typeStep() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text('What kind of business?',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 4),
+        Text('You can add more businesses later.',
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+        const SizedBox(height: 12),
+        for (final t in kBusinessTypes)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => setState(() => _type = t),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: _type == t
+                      ? kNyqGreen.withValues(alpha: 0.10)
+                      : Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: _type == t ? kNyqGreen : const Color(0xFFE0DAD2),
+                    width: _type == t ? 2 : 1,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(businessTypeIcon(t),
+                        color: _type == t ? kNyqGreen : Colors.grey.shade700),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(businessTypeLabel(t),
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w700)),
+                    ),
+                    if (_type == t)
+                      const Icon(Icons.check_circle, color: kNyqGreen, size: 20),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _detailsStep() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        TextField(
+          controller: _name,
+          decoration: const InputDecoration(
+            labelText: 'Business name',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        if (_needsCity) ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: _city,
+            decoration: const InputDecoration(
+              labelText: 'City',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        TextField(
+          controller: _desc,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Description',
+            helperText: 'What do you sell or do?',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        if (_isRetail) ...[
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _retailCategory,
+            decoration: const InputDecoration(
+              labelText: 'What do you sell?',
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              DropdownMenuItem(value: 'Fashion', child: Text('Fashion')),
+              DropdownMenuItem(value: 'Electronics', child: Text('Electronics')),
+              DropdownMenuItem(value: 'Home', child: Text('Home')),
+              DropdownMenuItem(value: 'Beauty', child: Text('Beauty')),
+              DropdownMenuItem(value: 'Other', child: Text('Other')),
+            ],
+            onChanged: (v) {
+              if (v != null) setState(() => _retailCategory = v);
+            },
+          ),
+        ],
+        if (_showsBookings) ...[
+          const SizedBox(height: 4),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: true,
+            // Not a choice: hotels and services always take bookings, and the
+            // field is not sent - the server decides it.
+            onChanged: null,
+            title: const Text('Accept bookings',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+            subtitle: Text(
+                '${businessTypeLabel(_type)} businesses take bookings automatically',
+                style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFE0DAD2)),
+          ),
+          child: Row(
+            children: [
+              Icon(_pin == null ? Icons.location_off : Icons.location_on,
+                  color: _pin == null ? Colors.grey : kNyqGreen),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                    _pin == null
+                        ? 'Add a map pin so customers can find you'
+                        : 'Pin set (${_pin!.latitude.toStringAsFixed(4)}, ${_pin!.longitude.toStringAsFixed(4)})',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: _pin == null
+                            ? Colors.grey.shade600
+                            : Colors.grey.shade800)),
+              ),
+              TextButton(
+                onPressed: _pickPin,
+                child: Text(_pin == null ? 'Set pin' : 'Change'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _kycStep() {
+    if (!_kycChecked) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (_kycApproved)
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: kNyqGreen.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: kNyqGreen),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.verified, color: kNyqGreen),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                      'Your ID is already verified, so there is nothing to upload.',
+                      style: TextStyle(
+                          fontSize: 12, color: Colors.grey.shade800)),
+                ),
+              ],
+            ),
+          )
+        else ...[
+          const Text('Add your ID',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          Text(
+              _kyc == 'submitted'
+                  ? 'Your ID is already with us for review. You can submit now and the business will be held until it is approved.'
+                  : 'An approved ID unlocks selling. You can skip this and submit anyway - the business is saved but held until your ID is verified.',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const KycUploadScreen()),
+              );
+              if (mounted) _checkKyc();
+            },
+            icon: const Icon(Icons.badge_outlined),
+            label: Text(_kyc == 'submitted' ? 'View my ID' : 'Upload my ID'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _successScreen() {
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        const SizedBox(height: 24),
+        const Icon(Icons.check_circle, color: kNyqGreen, size: 64),
+        const SizedBox(height: 16),
+        const Text('Submitted for approval',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 8),
+        Text(
+          'An admin will review it. Your shop will appear once you are '
+          'approved and your ID is verified.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
+        ),
+        if (!_kycApproved) ...[
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.amber.shade400),
+            ),
+            child: Text(
+              'You did not complete the ID step. The business is saved and '
+              'waiting, but it stays held until your ID is verified.',
+              style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
+            ),
+          ),
+        ],
+        const SizedBox(height: 24),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: kNyqGreen,
+            padding: const EdgeInsets.symmetric(vertical: 14),
+          ),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('My Shops'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+          ),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('My Companies'),
+        ),
+        const SizedBox(height: 8),
+        Text(
+            'Both lists are on your profile. A pending business shows there until an admin approves it.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: kNyqSand,
+      appBar: AppBar(
+        title: Text(_done ? 'Business submitted' : 'Register a Business'),
+        backgroundColor: kNyqAccent,
+        foregroundColor: Colors.white,
+      ),
+      body: _done
+          ? _successScreen()
+          : Column(
+              children: [
+                _progress(),
+                Expanded(
+                  child: switch (_step) {
+                    0 => _typeStep(),
+                    1 => _detailsStep(),
+                    _ => _kycStep(),
+                  },
+                ),
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: Row(
+                      children: [
+                        if (_step > 0)
+                          TextButton(
+                            onPressed: _submitting
+                                ? null
+                                : () => setState(() => _step -= 1),
+                            child: const Text('Back'),
+                          ),
+                        const Spacer(),
+                        if (_step < kSteps - 1)
+                          FilledButton(
+                            onPressed: _next,
+                            child: const Text('Continue'),
+                          )
+                        else
+                          FilledButton(
+                            onPressed: _submitting ? null : _submit,
+                            child: _submitting
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2, color: Colors.white))
+                                : const Text('Submit'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
 class ProfileScreen extends StatefulWidget {
   final Map<String, dynamic>? currentUser;
   final VoidCallback onUserChanged;
@@ -8654,132 +9060,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     await _loadShops();
     await _loadOrders();
     await _loadCompanies();
-  }
-
-  Future<void> _registerCompany() async {
-    final nameCtl = TextEditingController();
-    bool? kycOk;
-    var industry = 'Logistics';
-    const industries = [
-      'Logistics', 'Cleaning', 'Construction', 'Retail',
-      'Food & Catering', 'Transport', 'Beauty', 'Professional Services', 'Other',
-    ];
-    bool saving = false;
-
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: Colors.white,
-          insetPadding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          title: const Text('Register a Company'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtl,
-                  decoration: const InputDecoration(
-                      labelText: 'Company Name',
-                      border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  initialValue: industry,
-                  decoration: const InputDecoration(
-                      labelText: 'Industry / Service Type',
-                      border: OutlineInputBorder()),
-                  items: industries
-                      .map((i) =>
-                          DropdownMenuItem(value: i, child: Text(i)))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => industry = v);
-                  },
-                ),
-                const SizedBox(height: 10),
-                KycGate(
-                    onChanged: (v) => setDialogState(() => kycOk = v)),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: saving ? null : () => Navigator.pop(dialogCtx),
-                child: const Text('Cancel')),
-            FilledButton(
-              onPressed: (saving || kycOk != true)
-                  ? null
-                  : () async {
-                      if (nameCtl.text.trim().isEmpty) {
-                        ScaffoldMessenger.of(ctx).showSnackBar(
-                          const SnackBar(
-                              content: Text('Please enter the company name')),
-                        );
-                        return;
-                      }
-                      setDialogState(() => saving = true);
-                      try {
-                        final user = await UserSession.load();
-                        final res = await http.post(
-                          Uri.parse('$baseUrl/companies/apply'),
-                          headers: {
-                            'x-api-key': apiKey,
-                            'Authorization': 'Bearer ${user?['token'] ?? ''}',
-                            'Content-Type': 'application/json',
-                          },
-                          body: jsonEncode({
-                            'name': nameCtl.text.trim(),
-                            'industry': industry,
-                          }),
-                        ).timeout(const Duration(seconds: 10));
-                        if (!dialogCtx.mounted) return;
-                        if (res.statusCode >= 200 && res.statusCode < 300) {
-                          Navigator.pop(dialogCtx);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                  (widget.currentUser?['is_company_manager'] ??
-                                              0) ==
-                                          1
-                                      ? 'Company created.'
-                                      : 'Company application sent to Admin.'),
-                              backgroundColor: kNyqGreen,
-                            ),
-                          );
-                          _load();
-                        } else {
-                          setDialogState(() => saving = false);
-                          ScaffoldMessenger.of(ctx).showSnackBar(
-                            const SnackBar(
-                                content: Text('Could not submit application'),
-                                backgroundColor: Colors.red),
-                          );
-                        }
-                      } catch (_) {
-                        if (!dialogCtx.mounted) return;
-                        setDialogState(() => saving = false);
-                        ScaffoldMessenger.of(ctx).showSnackBar(
-                          const SnackBar(content: Text('Network error')),
-                        );
-                      }
-                    },
-              child: saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white))
-                  : const Text('Submit'),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   Future<void> _loadCompanies() async {
@@ -9474,49 +9754,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   contentPadding: const EdgeInsets.symmetric(
                       horizontal: 14, vertical: 4),
                   leading:
-                      const Icon(Icons.add_business, color: kNyqGreen),
-                  title: const Text('Register New Company',
+                      const Icon(Icons.work_outline, color: kNyqGreen),
+                  title: const Text('Register a Business',
                       style: TextStyle(
                           fontWeight: FontWeight.w700, fontSize: 14)),
-                  subtitle: Text('Apply to run a business on NYG',
+                  subtitle: Text('Shop, food, hotel, services or logistics',
                       style: TextStyle(
                           fontSize: 12, color: Colors.grey.shade600)),
                   trailing: const Icon(Icons.chevron_right,
                       size: 18, color: Color(0xFFB0A89F)),
-                  onTap: _registerCompany,
+                  onTap: _openRegisterBusiness,
                 ),
               ),
             ],
-            if (widget.currentUser != null && !_isSellerUser) ...[
+            if (widget.currentUser != null &&
+                !_isSellerUser &&
+                _pendingRole == 'seller') ...[
               const SizedBox(height: 12),
-              if (_pendingRole == 'seller')
-                _pendingCard('Seller Application Pending...')
-              else
-              Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 16, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: const [
-                    BoxShadow(
-                        color: Color(0x14000000),
-                        blurRadius: 24,
-                        offset: Offset(0, 10)),
-                  ],
-                ),
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.storefront, color: kNyqGreen),
-                  title: const Text('Apply to be a Seller'),
-                  subtitle: const Text('Tell us about your business'),
-                  trailing: const Icon(Icons.chevron_right,
-                      size: 18, color: Color(0xFFB0A89F)),
-                  onTap: () => showSellerApplicationDialog(
-                            context, widget.currentUser!,
-                            onDone: widget.onUserChanged),
-                ),
-              ),
+              _pendingCard('Seller Application Pending...'),
             ],
             if (_isRunnerUser) ...[
               const SizedBox(height: 32),
@@ -9820,6 +10075,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  Future<void> _openRegisterBusiness() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RegisterBusinessScreen(currentUser: widget.currentUser),
+      ),
+    );
+    _load();
+  }
+
   Future<void> _createShop() async {
     final nameCtl = TextEditingController();
     final ownerCtl = TextEditingController(
@@ -9833,6 +10098,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     const categories = [
       'Fashion',
       'Food',
+      'Hotel',
       'Electronics',
       'Home',
       'Beauty',
@@ -18311,6 +18577,7 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                   items: const [
                     DropdownMenuItem(value: 'Fashion', child: Text('Fashion')),
                     DropdownMenuItem(value: 'Food', child: Text('Food & Groceries')),
+                    DropdownMenuItem(value: 'Hotel', child: Text('Hotel')),
                     DropdownMenuItem(value: 'Electronics', child: Text('Electronics')),
                     DropdownMenuItem(value: 'Home', child: Text('Home & Furniture')),
                     DropdownMenuItem(value: 'Beauty', child: Text('Beauty & Health')),
