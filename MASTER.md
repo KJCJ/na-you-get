@@ -89,6 +89,12 @@ Fetches the live bundle, greps for the markers, exits 0 only if all are found.
 - **Roles & KYC:** users cannot self-demote; admin has full control. KYC needs
   an ID upload with an **expiry date** and admin approval. Expired IDs stop
   counting as verified. Employers can request employee IDs (audited).
+- **Sub-admins (staff, 29 Nov):** `is_staff` grants KYC approval and company
+  approval, plus read-only user and shop lists. It does **not** grant delete,
+  suspend, password reset, role changes, earnings, invoices or support — those
+  stay God Mode. Self-approval is blocked for everyone: an admin cannot approve
+  their own KYC or their own company either, so the two admins approve each
+  other. The KYC image log records `staff` separately from `admin`.
 - **Commerce:** negotiation in chat with locked agreed prices, Buy Now,
   split payments (shop + worker).
 - **Messaging privacy gate (16 Nov):** a direct message needs a real context —
@@ -241,6 +247,25 @@ A remembered gap is a lost gap; a written one gets closed.
   change, deferred until after v1.0.9.
 - **Seller spam:** shops and companies are cold-messageable by design, and there
   is no rate limit yet. This is the next abuse vector.
+
+### Security & privacy debt (29 Nov)
+
+- **Staff see every user's phone number** through `GET /admin/users`. Mask it for
+  staff: a KYC reviewer needs a name and a partial number, not the customer
+  phone book.
+- **Role changes have no audit trail.** `PUT /admin/users/{id}/roles` (including
+  `is_staff`), suspend and delete should record actor, target, action and time,
+  the way KYC decisions record `reviewed_by`/`reviewed_at`.
+- **User payloads are hand-rolled in five places** (login, `/auth/me`,
+  `PUT /auth/me`, signup, `_user_public`). A new field must be added to all of
+  them; three role-related bugs have already come from missing one. Unify behind
+  one builder with field sets.
+- **`_company_staff_ids` uses a local variable named `is_staff`** that means
+  "employee of this company", not the role. Rename before someone reads the
+  wrong one.
+- **Single-admin edge:** self-approval is blocked for everyone, so if the admin
+  count ever drops to one, that person can never be KYC-verified or renew an
+  expiring ID. Resolve before it bites.
 
 ### Query-shape debt (measured, deliberately not fixed)
 
