@@ -6524,6 +6524,22 @@ Future<void> showAdminUserSheet(
             // action the server would refuse.
             if (god) ...[
               const Divider(),
+              UserStatsBlock(
+                userId: id,
+                onViewOrders: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => AdminUserOrdersScreen(
+                        userId: id,
+                        userName: (u['name'] ?? 'User').toString(),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const Divider(),
               ListTile(
                 leading: const Icon(Icons.lock_reset),
                 title: const Text('Reset Password'),
@@ -6722,6 +6738,345 @@ Future<void> resetUserPassword(BuildContext context, int id) async {
     '/admin/users/$id/password',
     body: {'new_password': pw},
   );
+}
+
+/// Customer totals for the God Mode sheet. Never throws: any failure returns
+/// null so the caller can hide the block instead of showing a zero that looks
+/// like real data.
+Future<Map<String, dynamic>?> fetchAdminUserStats(int userId) async {
+  try {
+    final res = await http.get(
+      Uri.parse('$baseUrl/admin/users/$userId/stats'),
+      headers: await AdminApi.headers(),
+    ).timeout(const Duration(seconds: 10));
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    debugPrint('stats unavailable for user $userId: HTTP ${res.statusCode}');
+  } catch (e) {
+    debugPrint('stats unavailable for user $userId: $e');
+  }
+  return null;
+}
+
+String _sleAmount(dynamic v) {
+  final d = v is num ? v.toDouble() : double.tryParse('$v') ?? 0;
+  return d == d.roundToDouble() ? d.toInt().toString() : d.toStringAsFixed(2);
+}
+
+/// Compact totals above the God Mode actions in the user sheet.
+class UserStatsBlock extends StatefulWidget {
+  final int userId;
+  final VoidCallback onViewOrders;
+  const UserStatsBlock(
+      {super.key, required this.userId, required this.onViewOrders});
+
+  @override
+  State<UserStatsBlock> createState() => _UserStatsBlockState();
+}
+
+class _UserStatsBlockState extends State<UserStatsBlock> {
+  Map<String, dynamic>? _stats;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final s = await fetchAdminUserStats(widget.userId);
+    if (!mounted) return;
+    setState(() {
+      _stats = s;
+      _loading = false;
+    });
+  }
+
+  Widget _stat(String label, String value) => Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label,
+                style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
+            const SizedBox(height: 2),
+            Text(value,
+                style: const TextStyle(
+                    fontSize: 14, fontWeight: FontWeight.w800)),
+          ],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final ordersButton = OutlinedButton.icon(
+      onPressed: widget.onViewOrders,
+      icon: const Icon(Icons.receipt_long, size: 18),
+      label: const Text('View Order History'),
+    );
+
+    if (_loading) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        child: Row(
+          children: [
+            const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 10),
+            Text('Loading stats...',
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+          ],
+        ),
+      );
+    }
+
+    final s = _stats;
+    if (s == null) {
+      // No zeros: a failed call hides the numbers and says so.
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Stats unavailable right now.',
+                style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            const SizedBox(height: 8),
+            ordersButton,
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _stat('Total paid', 'SLE ${_sleAmount(s['total_paid_sle'])}'),
+              _stat('Orders placed', '${s['orders_placed'] ?? 0}'),
+              _stat('Appointments', '${s['appointments_booked'] ?? 0}'),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ordersButton,
+        ],
+      ),
+    );
+  }
+}
+
+/// Every order a customer has placed. God Mode only; the endpoint 403s for
+/// anyone else, and the screen shows that refusal instead of an empty list.
+class AdminUserOrdersScreen extends StatefulWidget {
+  final int userId;
+  final String userName;
+  const AdminUserOrdersScreen(
+      {super.key, required this.userId, required this.userName});
+
+  @override
+  State<AdminUserOrdersScreen> createState() => _AdminUserOrdersScreenState();
+}
+
+class _AdminUserOrdersScreenState extends State<AdminUserOrdersScreen> {
+  List<dynamic> _orders = [];
+  bool _loading = true;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetch();
+  }
+
+  Future<void> _fetch() async {
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final res = await http.get(
+        Uri.parse('$baseUrl/orders/customer/${widget.userId}'),
+        headers: await AdminApi.headers(),
+      ).timeout(const Duration(seconds: 12));
+      if (!mounted) return;
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        setState(() {
+          _orders = jsonDecode(res.body) as List;
+          _loading = false;
+        });
+        return;
+      }
+      setState(() {
+        _orders = [];
+        _failed = true;
+        _loading = false;
+      });
+      if (res.statusCode == 403) {
+        showPermissionDenied(context);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Could not load orders (${res.statusCode}).'),
+          backgroundColor: Colors.red.shade700,
+        ));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _orders = [];
+        _failed = true;
+        _loading = false;
+      });
+      showNetworkError(context, 'orders');
+    }
+  }
+
+  Widget _chip(String text, Color colour) {
+    if (text.trim().isEmpty) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: colour.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(text,
+          style: TextStyle(
+              fontSize: 9, fontWeight: FontWeight.bold, color: colour)),
+    );
+  }
+
+  Color _statusColour(String s) {
+    final v = s.toLowerCase();
+    if (v.contains('deliver') || v.contains('paid') || v.contains('complete')) {
+      return kNyqGreen;
+    }
+    if (v.contains('cancel') || v.contains('fail') || v.contains('refund')) {
+      return Colors.red.shade700;
+    }
+    if (v.contains('pending') || v.contains('progress')) {
+      return Colors.orange.shade800;
+    }
+    return Colors.grey.shade600;
+  }
+
+  String _date(String? raw) {
+    final d = raw == null ? null : DateTime.tryParse(raw);
+    if (d == null) return '';
+    final l = d.toLocal();
+    return '${l.day}/${l.month}/${l.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget body;
+    if (_loading) {
+      body = const Center(child: CircularProgressIndicator());
+    } else if (_failed) {
+      body = EmptyState(
+        icon: Icons.wifi_off,
+        title: 'Could not load orders',
+        message: 'Check your connection and try again.',
+        actionLabel: 'Retry',
+        onAction: _fetch,
+      );
+    } else if (_orders.isEmpty) {
+      body = const EmptyState(
+        icon: Icons.receipt_long,
+        title: 'No orders yet',
+        message: 'This customer has not placed an order.',
+      );
+    } else {
+      body = RefreshIndicator(
+        onRefresh: _fetch,
+        child: ListView.builder(
+          padding: const EdgeInsets.all(12),
+          itemCount: _orders.length + 1,
+          itemBuilder: (ctx, i) {
+            if (i == 0) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8, left: 2),
+                child: Text(
+                    '${_orders.length} order${_orders.length == 1 ? '' : 's'}',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.grey.shade700)),
+              );
+            }
+            final o = Map<String, dynamic>.from(_orders[i - 1] as Map);
+            final price = (o['price_sle'] as num?)?.toDouble() ?? 0;
+            final fee = (o['delivery_fee_sle'] as num?)?.toDouble() ?? 0;
+            final total = price + fee;
+            final payment = (o['payment_status'] ?? '').toString();
+            final delivery = (o['delivery_status'] ?? '').toString();
+            return Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFEFE9E0)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text((o['shop_name'] ?? 'Shop').toString(),
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w800, fontSize: 14)),
+                      ),
+                      Text(_date(o['created_at']?.toString()),
+                          style: TextStyle(
+                              fontSize: 11, color: Colors.grey.shade600)),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text((o['product_title'] ?? '').toString(),
+                      style: TextStyle(
+                          fontSize: 12, color: Colors.grey.shade700)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      _chip(payment, _statusColour(payment)),
+                      _chip(delivery, _statusColour(delivery)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Text('SLE ${_sleAmount(fee)} delivery fee',
+                            style: TextStyle(
+                                fontSize: 11, color: Colors.grey.shade600)),
+                      ),
+                      Text('SLE ${_sleAmount(total)}',
+                          style: const TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w800)),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: kNyqSand,
+      appBar: AppBar(title: Text('${widget.userName} - Orders')),
+      body: body,
+    );
+  }
 }
 
 class AdminWorkersScreen extends StatefulWidget {
