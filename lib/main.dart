@@ -16835,12 +16835,15 @@ class _PublicCompanyScreenState extends State<PublicCompanyScreen> {
 // SHOP LAYOUTS
 // ==========================================
 
-/// Which body a shop gets. Only Food has its own layout so far; services and
-/// catalogue both fall through to the existing product grid.
-String shopLayoutFor(String? category) {
+/// Which body a shop gets. business_type wins; category is the fallback for
+/// shops created before the type existed.
+String shopLayoutFor(String? businessType, String? category) {
+  final t = (businessType ?? '').toLowerCase().trim();
   final c = (category ?? '').toLowerCase().trim();
-  if (c.contains('food')) return 'menu';
-  if (c.contains('service') || c.contains('beauty')) return 'services';
+  final key = t.isNotEmpty ? t : c;
+  if (key.contains('food')) return 'menu';
+  if (key.contains('hotel')) return 'hotel';
+  if (key.contains('service') || key.contains('beauty')) return 'services';
   return 'catalogue';
 }
 
@@ -17345,13 +17348,200 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
     );
   }
 
+  // ---------------------------------------------------------------
+  // HOTEL LAYOUT
+  // ---------------------------------------------------------------
+
+  Future<void> _openBookRoom() async {
+    final me = _currentUser ?? await UserSession.load();
+    if (!mounted) return;
+    if (me == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sign in to book a room.')),
+      );
+      return;
+    }
+    final roomCtl = TextEditingController(text: 'Room');
+    DateTime? date;
+    TimeOfDay? time;
+    var sending = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (c2, setD) => AlertDialog(
+          title: Text('Book a room at ${shop['shop_name'] ?? 'this hotel'}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: roomCtl,
+                decoration: const InputDecoration(
+                    labelText: 'Room or room type',
+                    border: OutlineInputBorder()),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.event),
+                title: Text(date == null
+                    ? 'Choose a night'
+                    : '${date!.day}/${date!.month}/${date!.year}'),
+                onTap: () async {
+                  final now = DateTime.now();
+                  final picked = await showDatePicker(
+                    context: c2,
+                    firstDate: now.add(const Duration(days: 1)),
+                    lastDate: now.add(const Duration(days: 365)),
+                    initialDate: now.add(const Duration(days: 1)),
+                  );
+                  if (picked != null) setD(() => date = picked);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.schedule),
+                title:
+                    Text(time == null ? 'Choose a time' : time!.format(c2)),
+                onTap: () async {
+                  final picked = await showTimePicker(
+                      context: c2,
+                      initialTime: const TimeOfDay(hour: 14, minute: 0));
+                  if (picked != null) setD(() => time = picked);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel')),
+            FilledButton(
+              style:
+                  FilledButton.styleFrom(backgroundColor: kNyqGreen),
+              onPressed: sending
+                  ? null
+                  : () async {
+                      if (date == null || time == null) {
+                        ScaffoldMessenger.of(c2).showSnackBar(
+                          const SnackBar(
+                              content: Text('Pick a night and a time')),
+                        );
+                        return;
+                      }
+                      setD(() => sending = true);
+                      final when = DateTime(date!.year, date!.month,
+                          date!.day, time!.hour, time!.minute);
+                      try {
+                        final res = await http.post(
+                          Uri.parse(
+                              '$baseUrl/shops/${shop['id']}/appointments'),
+                          headers: {
+                            'Content-Type': 'application/json',
+                            'x-api-key': apiKey,
+                            'Authorization':
+                                'Bearer ${me['token'] ?? ''}',
+                          },
+                          body: jsonEncode({
+                            'service_name': roomCtl.text.trim().isEmpty
+                                ? 'Room'
+                                : roomCtl.text.trim(),
+                            'appointment_date':
+                                when.toIso8601String(),
+                          }),
+                        ).timeout(const Duration(seconds: 12));
+                        if (!c2.mounted) return;
+                        if (res.statusCode >= 200 &&
+                            res.statusCode < 300) {
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                  'Room requested. The hotel will confirm.'),
+                              backgroundColor: kNyqGreen,
+                            ),
+                          );
+                        } else {
+                          setD(() => sending = false);
+                          String msg = 'Could not request the room.';
+                          try {
+                            final d = jsonDecode(res.body)['detail'];
+                            if (d != null) msg = d.toString();
+                          } catch (_) {}
+                          ScaffoldMessenger.of(c2).showSnackBar(SnackBar(
+                              content: Text(msg),
+                              backgroundColor: Colors.red.shade700));
+                        }
+                      } catch (_) {
+                        if (!c2.mounted) return;
+                        setD(() => sending = false);
+                        showNetworkError(c2, 'your booking');
+                      }
+                    },
+              child: sending
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Text('Request room'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Hotels get a room action and a breakfast menu - never the product grid.
+  Widget _buildHotelBody() {
+    final breakfast = products
+        .map((p) => Map<String, dynamic>.from(p as Map))
+        .where((p) =>
+            (p['menu_section'] ?? '').toString().trim().toLowerCase() ==
+            'breakfast')
+        .toList();
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 24),
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: _headerColour,
+              foregroundColor: _headerTextColour,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
+            ),
+            onPressed: _openBookRoom,
+            icon: const Icon(Icons.bed_outlined),
+            label: const Text('Book a Room'),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text('The hotel confirms every room request.',
+            style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+        if (breakfast.isNotEmpty) ...[
+          _menuSectionHeader('Breakfast', breakfast.length),
+          for (final p in breakfast) _menuItemRow(p),
+        ] else ...[
+          const SizedBox(height: 20),
+          Text('No breakfast menu yet.',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+        ],
+      ],
+    );
+  }
+
   void _showAddItemDialog() {
     final titleController = TextEditingController();
     final descController = TextEditingController();
     final priceController = TextEditingController();
     String selectedCategory = 'Other';
     List<String> uploadedPhotos = [];
-    final foodMenu = shopLayoutFor(shop['category']?.toString()) == 'menu';
+    final foodMenu = shopLayoutFor(
+            shop['business_type']?.toString(), shop['category']?.toString()) ==
+        'menu';
     final menuSectionCtl = TextEditingController();
     String menuSection = '';
 
@@ -17510,7 +17700,9 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
     final priceController = TextEditingController(text: (product['price_sle'] ?? '').toString());
     List<String> uploadedPhotos = productPhotos(product);
     String selectedCategory = product['category'] ?? 'Other';
-    final foodMenu = shopLayoutFor(shop['category']?.toString()) == 'menu';
+    final foodMenu = shopLayoutFor(
+            shop['business_type']?.toString(), shop['category']?.toString()) ==
+        'menu';
     final existingSection = (product['menu_section'] ?? '').toString().trim();
     final menuSectionCtl = TextEditingController(
         text: kMenuSections.contains(existingSection) ? '' : existingSection);
@@ -19251,9 +19443,15 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
           Expanded(
             child: isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : shopLayoutFor(shop['category']?.toString()) == 'menu'
+                : shopLayoutFor(shop['business_type']?.toString(),
+                            shop['category']?.toString()) ==
+                        'menu'
                     ? _buildMenuBody()
-                    : ShopProductGrid(
+                    : shopLayoutFor(shop['business_type']?.toString(),
+                                shop['category']?.toString()) ==
+                            'hotel'
+                        ? _buildHotelBody()
+                        : ShopProductGrid(
                     products: products,
                     cardColour: Colors.white.withAlpha(230),
                     accentColour: _headerColour,
