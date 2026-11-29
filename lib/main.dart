@@ -16519,6 +16519,28 @@ class _PublicCompanyScreenState extends State<PublicCompanyScreen> {
   }
 }
 
+// ==========================================
+// SHOP LAYOUTS
+// ==========================================
+
+/// Which body a shop gets. Only Food has its own layout so far; services and
+/// catalogue both fall through to the existing product grid.
+String shopLayoutFor(String? category) {
+  final c = (category ?? '').toLowerCase().trim();
+  if (c.contains('food')) return 'menu';
+  if (c.contains('service') || c.contains('beauty')) return 'services';
+  return 'catalogue';
+}
+
+/// The canonical menu order. Anything else the owner types sorts after these.
+const List<String> kMenuSections = [
+  'Starters',
+  'Mains',
+  'Drinks',
+  'Desserts',
+  'Sides',
+];
+
 class ShopPageScreen extends StatefulWidget {
   final Map<String, dynamic> shop;
   final Map<String, dynamic>? currentUser;
@@ -16771,12 +16793,253 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
     }
   }
 
+  // ---------------------------------------------------------------
+  // MENU LAYOUT (Food shops only)
+  // ---------------------------------------------------------------
+
+  void _messageFromMenu() {
+    final ownerId = (shop['owner_user_id'] as num?)?.toInt();
+    if (ownerId == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatScreen(
+          otherUserId: ownerId,
+          otherUserName: (shop['shop_name'] ?? 'Shop').toString(),
+          shopId: shop['id'],
+          initialMessage: 'Hi, I would like to ask about your menu.',
+        ),
+      ),
+    );
+  }
+
+  Widget _menuSectionHeader(String title, int count) => Padding(
+        padding: const EdgeInsets.fromLTRB(6, 16, 6, 6),
+        child: Row(
+          children: [
+            Text(title,
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                    color: _pageTextColour)),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: _headerColour.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text('$count',
+                  style: const TextStyle(
+                      fontSize: 10, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+
+  Widget _menuItemRow(Map<String, dynamic> p) {
+    final title = (p['title'] ?? '').toString();
+    final desc = (p['description'] ?? '').toString().trim();
+    final price = (p['price_sle'] as num?)?.toDouble() ?? 0;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withAlpha(235),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFEFE9E0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                    title,
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: _pageTextColour)),
+              ),
+              const SizedBox(width: 8),
+              Text('SLE ${_sleAmount(price)}',
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: _headerColour)),
+            ],
+          ),
+          if (desc.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(desc,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+          ],
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              if (_isOwner)
+                TextButton.icon(
+                  onPressed: () => _showEditProductDialog(p),
+                  icon: const Icon(Icons.edit_outlined, size: 16),
+                  label: const Text('Edit'),
+                ),
+              const Spacer(),
+              // One item, one order. There is deliberately no basket here.
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: _headerColour,
+                  foregroundColor: _headerTextColour,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                ),
+                onPressed: () => _showCheckout(p),
+                child: const Text('Buy'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _untaggedBanner(int count, Map<String, dynamic> first) => InkWell(
+        onTap: () => _showEditProductDialog(first),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: Colors.amber.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.amber.shade400),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.label_outline, size: 16, color: Colors.amber.shade900),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                    '$count item${count == 1 ? '' : 's'} '
+                    '${count == 1 ? 'has' : 'have'} no menu section',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.amber.shade900)),
+              ),
+              Icon(Icons.chevron_right, size: 16, color: Colors.amber.shade900),
+            ],
+          ),
+        ),
+      );
+
+  Widget _buildMenuBody() {
+    final owner = _isOwner;
+    if (products.isEmpty) {
+      return EmptyState(
+        icon: Icons.restaurant_menu,
+        title: 'Menu coming soon',
+        message: owner
+            ? 'Add your first dish to publish the menu.'
+            : 'This kitchen has not published its menu yet.',
+        actionLabel: owner ? 'Add Product' : 'Message',
+        onAction: owner ? _showAddItemDialog : _messageFromMenu,
+      );
+    }
+
+    final groups = <String, List<Map<String, dynamic>>>{};
+    for (final p in products) {
+      final m = Map<String, dynamic>.from(p as Map);
+      final raw = (m['menu_section'] ?? '').toString().trim();
+      final key = raw.isEmpty ? 'Other items' : raw;
+      groups.putIfAbsent(key, () => []).add(m);
+    }
+    final custom = groups.keys
+        .where((k) => !kMenuSections.contains(k) && k != 'Other items')
+        .toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    final order = <String>[
+      ...kMenuSections.where(groups.containsKey),
+      ...custom,
+      if (groups.containsKey('Other items')) 'Other items',
+    ];
+
+    final untagged = products
+        .map((p) => Map<String, dynamic>.from(p as Map))
+        .where((p) => (p['menu_section'] ?? '').toString().trim().isEmpty)
+        .toList();
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 24),
+      children: [
+        if (owner && untagged.isNotEmpty)
+          _untaggedBanner(untagged.length, untagged.first),
+        for (final section in order) ...[
+          _menuSectionHeader(section, groups[section]!.length),
+          for (final p in groups[section]!) _menuItemRow(p),
+        ],
+      ],
+    );
+  }
+
+  /// Menu Section replaces the category dropdown for Food shops. '' means the
+  /// item has no section yet - a real state, not an error, so it is never
+  /// forced on the owner when editing an older product.
+  Widget _menuSectionField({
+    required String value,
+    required TextEditingController custom,
+    required ValueChanged<String> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DropdownButtonFormField<String>(
+          value: value,
+          decoration: const InputDecoration(
+            labelText: 'Menu Section',
+            border: OutlineInputBorder(),
+          ),
+          items: const [
+            DropdownMenuItem(value: '', child: Text('Not set')),
+            DropdownMenuItem(value: 'Starters', child: Text('Starters')),
+            DropdownMenuItem(value: 'Mains', child: Text('Mains')),
+            DropdownMenuItem(value: 'Drinks', child: Text('Drinks')),
+            DropdownMenuItem(value: 'Desserts', child: Text('Desserts')),
+            DropdownMenuItem(value: 'Sides', child: Text('Sides')),
+            DropdownMenuItem(value: 'Custom...', child: Text('Custom...')),
+          ],
+          onChanged: (v) => onChanged(v ?? ''),
+        ),
+        if (value == 'Custom...')
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: TextField(
+              controller: custom,
+              maxLength: 40,
+              decoration: const InputDecoration(
+                labelText: 'Section name',
+                helperText: 'Up to 40 characters',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   void _showAddItemDialog() {
     final titleController = TextEditingController();
     final descController = TextEditingController();
     final priceController = TextEditingController();
     String selectedCategory = 'Other';
     List<String> uploadedPhotos = [];
+    final foodMenu = shopLayoutFor(shop['category']?.toString()) == 'menu';
+    final menuSectionCtl = TextEditingController();
+    String menuSection = '';
 
     showDialog(
       context: context,
@@ -16812,7 +17075,14 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
+                if (foodMenu)
+                  _menuSectionField(
+                    value: menuSection,
+                    custom: menuSectionCtl,
+                    onChanged: (v) => setDialogState(() => menuSection = v),
+                  )
+                else
+                  DropdownButtonFormField<String>(
                   value: selectedCategory,
                   decoration: const InputDecoration(
                     labelText: 'Product Category',
@@ -16875,6 +17145,22 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                 final price = double.tryParse(priceController.text) ?? 0.0;
 
                 final user = await UserSession.load();
+                final body = <String, dynamic>{
+                  'merchant_id': shop['id'],
+                  'title': titleController.text,
+                  'description': descController.text,
+                  // Category stays the shop's own category so a Food shop's
+                  // items never become a menu section by accident.
+                  'category': foodMenu ? 'Food' : selectedCategory,
+                  'price_sle': price,
+                  'image_url': uploadedPhotos.isNotEmpty ? uploadedPhotos[0] : null,
+                  'image_urls': uploadedPhotos,
+                };
+                if (foodMenu) {
+                  body['menu_section'] = menuSection == 'Custom...'
+                      ? menuSectionCtl.text.trim()
+                      : menuSection;
+                }
                 final response = await http.post(
                   Uri.parse('$baseUrl/products/'),
                   headers: {
@@ -16882,15 +17168,7 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                     'x-api-key': apiKey,
                     'Authorization': 'Bearer ${user?['token'] ?? ''}',
                   },
-                  body: jsonEncode({
-                    'merchant_id': shop['id'],
-                    'title': titleController.text,
-                    'description': descController.text,
-                    'category': selectedCategory,
-                    'price_sle': price,
-                    'image_url': uploadedPhotos.isNotEmpty ? uploadedPhotos[0] : null,
-                    'image_urls': uploadedPhotos,
-                  }),
+                  body: jsonEncode(body),
                 );
 
                 if (mounted) {
@@ -16918,6 +17196,13 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
     final priceController = TextEditingController(text: (product['price_sle'] ?? '').toString());
     List<String> uploadedPhotos = productPhotos(product);
     String selectedCategory = product['category'] ?? 'Other';
+    final foodMenu = shopLayoutFor(shop['category']?.toString()) == 'menu';
+    final existingSection = (product['menu_section'] ?? '').toString().trim();
+    final menuSectionCtl = TextEditingController(
+        text: kMenuSections.contains(existingSection) ? '' : existingSection);
+    String menuSection = existingSection.isEmpty
+        ? ''
+        : (kMenuSections.contains(existingSection) ? existingSection : 'Custom...');
 
     showDialog(
       context: context,
@@ -16944,7 +17229,14 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                   decoration: const InputDecoration(labelText: 'Price in Leones (SLE)', border: OutlineInputBorder()),
                 ),
                 const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
+                if (foodMenu)
+                  _menuSectionField(
+                    value: menuSection,
+                    custom: menuSectionCtl,
+                    onChanged: (v) => setDialogState(() => menuSection = v),
+                  )
+                else
+                  DropdownButtonFormField<String>(
                   value: selectedCategory,
                   decoration: const InputDecoration(labelText: 'Product Category', border: OutlineInputBorder()),
                   items: const [
@@ -16998,16 +17290,22 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
               onPressed: () async {
                 if (titleController.text.isEmpty || priceController.text.isEmpty) return;
                 final price = double.tryParse(priceController.text) ?? 0.0;
+                final body = <String, dynamic>{
+                  'title': titleController.text,
+                  'description': descController.text,
+                  'category': foodMenu ? 'Food' : selectedCategory,
+                  'price_sle': price,
+                  'image_url': uploadedPhotos.isNotEmpty ? uploadedPhotos[0] : null,
+                  'image_urls': uploadedPhotos,
+                };
+                if (foodMenu) {
+                  body['menu_section'] = menuSection == 'Custom...'
+                      ? menuSectionCtl.text.trim()
+                      : menuSection;
+                }
                 final err = await UserSession.updateProduct(
                   (product['id'] as num).toInt(),
-                  {
-                    'title': titleController.text,
-                    'description': descController.text,
-                    'category': selectedCategory,
-                    'price_sle': price,
-                    'image_url': uploadedPhotos.isNotEmpty ? uploadedPhotos[0] : null,
-                    'image_urls': uploadedPhotos,
-                  },
+                  body,
                 );
                 if (!context.mounted) return;
                 if (err == 'SESSION_EXPIRED') {
@@ -18638,7 +18936,9 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
           Expanded(
             child: isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : ShopProductGrid(
+                : shopLayoutFor(shop['category']?.toString()) == 'menu'
+                    ? _buildMenuBody()
+                    : ShopProductGrid(
                     products: products,
                     cardColour: Colors.white.withAlpha(230),
                     accentColour: _headerColour,
