@@ -204,25 +204,29 @@ Mohamed (+23278538979).
 
 ---
 
-## 6. CURRENT STATE (2026-11-16)
+## 6. CURRENT STATE (2026-11-29)
 
 ```
-app        32fb41a   privacy-gate refusal in chat, pushed, Pages live
-backend    17296b0   gate, suspension, 13 indexes, WAL, backup system
+app        ec3015e   workers tab, customer stats + history, menu sections
+backend    5bb56be   workers/stats endpoints, products.menu_section
 APK        v1.0.8    published 12 Nov
 GitHub     v1.0.8    Latest
 ```
 
-**Pi and both repos are in step at the SHAs above.** The gate is live and
-verified from the Tailscale URL (stranger `403`, shop owner `200`). WAL is on,
-`journal_mode=wal` across restarts. Pages run `43909644778` is the deploy that
-carries the snackbar (`Message not sent` marker present, 403 text correctly
-absent).
+Pi and both repos are in step. The privacy gate, the staff role, the workers and
+stats endpoints and `menu_section` are all live. Pages run `46298888720` carries
+the workers/stats/menu work (`View Order History` marker present, plus `Workers`,
+`Menu Section`, `Menu coming soon`, `Total paid`).
 
-Verification debt: the *second* backend deploy (`fb9cae6`) was not re-tested
-against the live API for the gate endpoints. Fixes A and B reached production
-only because they are ancestors of the deployed commit. Re-run the smoke test
-before trusting it.
+**Verification debt on the latest frontend:** the Workers tab, the stats block
+and View Order History are compile-verified only — they need an admin session,
+and no agent has admin credentials. Julian must click them once (see the check
+list in the chat) before they count as shipped. The staff half of the UI check is
+also unrun: no live account currently has `is_staff=1`.
+
+The older note about `fb9cae6` being untested is resolved: `f993a3f` is an
+ancestor of the deployed commit and the live gate was re-checked against the
+Tailscale URL afterwards.
 
 ---
 
@@ -266,6 +270,27 @@ A remembered gap is a lost gap; a written one gets closed.
 - **Single-admin edge:** self-approval is blocked for everyone, so if the admin
   count ever drops to one, that person can never be KYC-verified or renew an
   expiring ID. Resolve before it bites.
+
+### Infrastructure debt (29 Nov) — the one that can break the walkthrough
+
+- **Chrome 158+ blocks the web app's API calls.** `kjcj.github.io` (public) calls
+  `random.taila91e03.ts.net`, which resolves to the Tailscale CGNAT address
+  `100.106.15.42`. Chrome's Local Network Access check treats that as a private
+  network request from a public page and refuses it
+  (`ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS`). Result: every screen shows
+  "Could not load shops". A native APK is not subject to browser LNA, so Android
+  is unaffected. Fix is public ingress for the API (Cloudflare Tunnel or a VPS),
+  not a Flutter change. Test the web on the APK or with LNA disabled until it is
+  fixed.
+
+### Platform debt (29 Nov)
+
+- `userRoles()` does not know about `is_staff`, so the Help Guide has no staff
+  tab and the onboarding carousel has no staff steps.
+- `_checkForUpdate` shows a "network error" snackbar when `/version` fails, which
+  is normal when offline. Downgrade to silent or a one-time notice.
+- Vocabulary drift: the admin tab says **Workers**, the rest of the app says
+  **Job Worker**. Pick one before the walkthrough.
 
 ### Query-shape debt (measured, deliberately not fixed)
 
