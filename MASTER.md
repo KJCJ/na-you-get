@@ -309,6 +309,14 @@ p95 passes 2 s on the Pi.
 
 ## 8. THE NEXT PHASE
 
+- **LOCKDOWN (30 Nov 01:00).** Live users are on the platform (Yogi Homestay just
+  onboarded). This is a **change freeze, not a maintenance page** — the app stays
+  up and serving. No pushes, no deploys, no schema changes, no new features until
+  Julian lifts it. Agents are read-only. Recovery card: `EMERGENCY_PROTOCOL.md`.
+  Two verifications gate the exit: backups actually running (Security), and zero
+  pending migrations (Backend). The frontend onboarding wizard (Stage A/B) is
+  paused mid-flight and must not deploy.
+
 - **BACKUPS — system live 16 Nov 17:07, off-device in progress.** Timer
   `nyg-backup.timer` at 03:15 (user unit with lingering), `last_run.json`,
   retention 14, restore drill passed, cron retired. Still open: the copy that
