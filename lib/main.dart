@@ -16870,6 +16870,21 @@ const List<String> kMenuSections = [
 // product page all land here. The dialogue is the superset of what the two
 // old copies did; only the buyer plumbing differed between them.
 
+/// "Thu 11 Dec, 08:00". Takes a local DateTime.
+/// If a value ever comes back from the API (requested_for has no offset and
+/// is UTC), convert first: DateTime.parse('${s}Z').toLocal().
+String preOrderLabel(DateTime local) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  final d = local.toLocal();
+  final hh = d.hour.toString().padLeft(2, '0');
+  final mm = d.minute.toString().padLeft(2, '0');
+  return '${days[d.weekday - 1]} ${d.day} ${months[d.month - 1]}, $hh:$mm';
+}
+
 double checkoutAgreedPrice(dynamic product, TextEditingController c) {
   final typed = double.tryParse(c.text.trim());
   if (typed != null && typed > 0) return typed;
@@ -16962,6 +16977,7 @@ Future<void> showProductCheckout(
   required Map<String, dynamic>? buyer,
   required Future<void> Function() onBuyerChanged,
   required String shopAddress,
+  DateTime? requestedFor,
 }) async {
   if (buyer == null) {
     final guest = await guestSignupFlow(context);
@@ -17019,6 +17035,40 @@ Future<void> showProductCheckout(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text('Price: SLE ${product['price_sle']}'),
+              if (requestedFor != null) ...[
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: kNyqGreen.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: kNyqGreen.withValues(alpha: 0.5)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.schedule,
+                              size: 16, color: kNyqGreen),
+                          const SizedBox(width: 6),
+                          Text('Requested for ${preOrderLabel(requestedFor)}',
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: kNyqGreen)),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text('The kitchen confirms your time in chat.',
+                          style: TextStyle(
+                              fontSize: 11, color: Colors.grey.shade700)),
+                    ],
+                  ),
+                ),
+              ],
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Collect from Shop'),
@@ -17183,6 +17233,11 @@ Future<void> showProductCheckout(
                         collectInStore ? paymentMethod : shopPaymentMethod,
                     'worker_payment_method':
                         collectInStore ? null : workerPaymentMethod,
+                    // Only sent when a pre-order asked for a time. UTC with a
+                    // Z suffix; the key is absent otherwise - never "" or null.
+                    if (requestedFor != null)
+                      'requested_for':
+                          requestedFor.toUtc().toIso8601String(),
                   }),
                 );
                 var newOrderId = '';
@@ -17531,7 +17586,8 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
         ),
       );
 
-  Widget _menuItemRow(Map<String, dynamic> p, {bool ownerTools = false}) {
+  Widget _menuItemRow(Map<String, dynamic> p,
+      {bool ownerTools = false, DateTime? requestedFor}) {
     final title = (p['title'] ?? '').toString();
     final desc = (p['description'] ?? '').toString().trim();
     final price = (p['price_sle'] as num?)?.toDouble() ?? 0;
@@ -17627,7 +17683,8 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 18, vertical: 8),
                       ),
-                      onPressed: () => _showCheckout(p),
+                      onPressed: () =>
+                          _showCheckout(p, requestedFor: requestedFor),
                       child: const Text('Buy'),
                     ),
                   ],
@@ -17672,7 +17729,8 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
 
   /// Grouped menu rows, shared by the restaurant page and the hotel page.
   /// [ownerTools] adds the untagged banner and the per-row Edit action.
-  List<Widget> _menuSections({required bool ownerTools}) {
+  List<Widget> _menuSections(
+      {required bool ownerTools, DateTime? requestedFor}) {
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final p in products) {
       final m = Map<String, dynamic>.from(p as Map);
@@ -17701,7 +17759,8 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
       for (final section in order) ...[
         _menuSectionHeader(section, groups[section]!.length),
         for (final p in groups[section]!)
-          _menuItemRow(p, ownerTools: ownerTools),
+          _menuItemRow(p,
+              ownerTools: ownerTools, requestedFor: requestedFor),
       ],
     ];
   }
@@ -17879,14 +17938,11 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                         if (!c2.mounted) return;
                         if (res.statusCode >= 200 &&
                             res.statusCode < 300) {
+                          final room = roomCtl.text.trim().isEmpty
+                              ? 'Room'
+                              : roomCtl.text.trim();
                           Navigator.pop(ctx);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                  'Room requested. The hotel will confirm.'),
-                              backgroundColor: kNyqGreen,
-                            ),
-                          );
+                          _showBookingConfirmation(when, room);
                         } else {
                           setD(() => sending = false);
                           String msg = 'Could not request the room.';
@@ -17913,6 +17969,150 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
                   : const Text('Request room'),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Shown after a room request lands. The pre-order button only exists when
+  /// this shop actually has a menu: a salon booking must never offer breakfast.
+  Future<void> _showBookingConfirmation(DateTime when, String room) async {
+    final hotelName = (shop['shop_name'] ?? 'Hotel').toString();
+    final layout = shopLayoutFor(
+        shop['business_type']?.toString(), shop['category']?.toString());
+    final canPreOrder =
+        products.isNotEmpty && (layout == 'hotel' || layout == 'menu');
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Icon(Icons.check_circle, color: kNyqGreen, size: 40),
+              const SizedBox(height: 8),
+              const Text('Room requested',
+                  textAlign: TextAlign.center,
+                  style:
+                      TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 10),
+              Text(hotelName,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade800)),
+              Text(room,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, color: Colors.grey.shade600)),
+              Text(preOrderLabel(when),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, color: Colors.grey.shade600)),
+              const SizedBox(height: 10),
+              Text('The hotel confirms every room request.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+              const SizedBox(height: 16),
+              if (canPreOrder) ...[
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: kNyqGreen,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: () => _openPreOrder(when),
+                  icon: const Icon(Icons.restaurant_outlined, size: 18),
+                  label: const Text('Pre-order for your arrival'),
+                ),
+                const SizedBox(height: 6),
+              ],
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Done'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The same menu, in pre-order context. The confirmation sheet stays behind
+  /// it, so back returns there and nothing has been created.
+  void _openPreOrder(DateTime arrival) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => StatefulBuilder(
+          builder: (ctx, setPageState) {
+            return Scaffold(
+              backgroundColor: kNyqSand,
+              appBar: AppBar(
+                title: const Text('Pre-order'),
+                backgroundColor: kNyqAccent,
+                foregroundColor: Colors.white,
+              ),
+              body: Column(
+                children: [
+                  InkWell(
+                    onTap: () async {
+                      final picked = await showTimePicker(
+                        context: ctx,
+                        initialTime: const TimeOfDay(hour: 8, minute: 0),
+                      );
+                      if (picked != null) {
+                        setPageState(() {
+                          arrival = DateTime(arrival.year, arrival.month,
+                              arrival.day, picked.hour, picked.minute);
+                        });
+                      }
+                    },
+                    child: Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: kNyqGreen.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                            color: kNyqGreen.withValues(alpha: 0.5)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.schedule, color: kNyqGreen, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                                'Pre-order for ${preOrderLabel(arrival)}',
+                                style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: kNyqGreen)),
+                          ),
+                          const Icon(Icons.edit_outlined,
+                              size: 16, color: kNyqGreen),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 24),
+                      children: _menuSections(
+                          ownerTools: false, requestedFor: arrival),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -18481,7 +18681,8 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
     }
   }
 
-  Future<void> _showCheckout(dynamic product) async {
+  Future<void> _showCheckout(dynamic product,
+      {DateTime? requestedFor}) async {
     final name = (shop['shop_name'] ?? 'Shop').toString().trim();
     final city = (shop['city'] ?? '').toString().trim();
     await showProductCheckout(
@@ -18493,6 +18694,7 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
         await _loadUser();
       },
       shopAddress: city.isEmpty ? name : '$name, $city',
+      requestedFor: requestedFor,
     );
   }
 
