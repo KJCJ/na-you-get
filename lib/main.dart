@@ -16835,12 +16835,14 @@ class _PublicCompanyScreenState extends State<PublicCompanyScreen> {
 // SHOP LAYOUTS
 // ==========================================
 
-/// Which body a shop gets. business_type wins; category is the fallback for
-/// shops created before the type existed.
+/// Which body a shop gets. A meaningful business_type wins; a generic one
+/// ('shop', 'retail' or absent - every shop created before types existed)
+/// defers to the category, which is where Food and Hotel actually live today.
 String shopLayoutFor(String? businessType, String? category) {
   final t = (businessType ?? '').toLowerCase().trim();
   final c = (category ?? '').toLowerCase().trim();
-  final key = t.isNotEmpty ? t : c;
+  const generic = {'', 'shop', 'retail'};
+  final key = generic.contains(t) ? c : t;
   if (key.contains('food')) return 'menu';
   if (key.contains('hotel')) return 'hotel';
   if (key.contains('service') || key.contains('beauty')) return 'services';
