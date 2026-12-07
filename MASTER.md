@@ -97,6 +97,22 @@ Fetches the live bundle, greps for the markers, exits 0 only if all are found.
   other. The KYC image log records `staff` separately from `admin`.
 - **Commerce:** negotiation in chat with locked agreed prices, Buy Now,
   split payments (shop + worker).
+- **Payment rule — deliberate policy, do not "fix" it (7 Dec):**
+  **Collect from shop = the shop is paid in cash**, because the customer is
+  standing there. **Delivery = the shop is paid electronically**, because the
+  runner carries the goods, not the shop's money. The checkout therefore picks
+  `payment_method` from the collect/delivery switch. It looks like a bug in a
+  diff review; it is not one.
+- **Food menu layout (7 Dec):** a shop renders as a menu when `business_type` is
+  `food`, or when the type is generic (`shop` / `retail` / empty) and `category`
+  is `Food`. `shopLayoutFor()` lets a **real** type win and defers to `category`
+  for generic ones; that deferral is load-bearing for live shops and must not be
+  removed. Menu sections are ordered Breakfast, Starters, Mains, Lunch & Dinner,
+  Drinks, Beverages, Desserts, Sides, then custom sections alphabetically.
+  A hotel renders Book a Room **plus** the same menu (never a product grid, and
+  the booking hero survives an empty menu). Pre-orders carry
+  `orders.requested_for` — a requested time the kitchen still confirms in chat,
+  which is why the UI says "Requested for", never "Scheduled".
 - **Messaging privacy gate (16 Nov):** a direct message needs a real context —
   an existing chat, a shared shop or company (owner or employee), a shared
   order (buyer, seller, runner), a shared booking, an admin, or NYG Support.
