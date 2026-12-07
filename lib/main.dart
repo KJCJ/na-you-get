@@ -16848,13 +16848,389 @@ String shopLayoutFor(String? businessType, String? category) {
 }
 
 /// The canonical menu order. Anything else the owner types sorts after these.
+/// Breakfast first: a hotel menu that opens with Starters is wrong, and the
+/// same list drives the Add/Edit Product section picker.
 const List<String> kMenuSections = [
+  'Breakfast',
   'Starters',
   'Mains',
+  'Lunch & Dinner',
   'Drinks',
+  'Beverages',
   'Desserts',
   'Sides',
 ];
+
+// ==========================================
+// CHECKOUT (one implementation, two call sites)
+// ==========================================
+// Buy on a product card, on the shop grid, inside a menu row and on the
+// product page all land here. The dialogue is the superset of what the two
+// old copies did; only the buyer plumbing differed between them.
+
+double checkoutAgreedPrice(dynamic product, TextEditingController c) {
+  final typed = double.tryParse(c.text.trim());
+  if (typed != null && typed > 0) return typed;
+  return (product['price_sle'] as num? ?? 0).toDouble();
+}
+
+InputDecoration checkoutField(String label, {String? helper}) =>
+    InputDecoration(
+      labelText: label,
+      helperText: helper,
+      helperMaxLines: 2,
+      filled: true,
+      fillColor: const Color(0xFFF5F5F5),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide.none,
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: kNyqAccent, width: 1.5),
+      ),
+    );
+
+Widget checkoutPayCard(
+  String current,
+  String value,
+  String label,
+  IconData icon,
+  String hint,
+  ValueChanged<String> onPick,
+) {
+  final selected = current == value;
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => onPick(value),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: selected ? kNyqAccent.withAlpha(18) : const Color(0xFFF7F7F7),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? kNyqAccent : Colors.grey.shade300,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(icon,
+                size: 22,
+                color: selected ? kNyqAccent : Colors.grey.shade600),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label,
+                      style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                          color: selected ? kNyqAccent : kNyqInk)),
+                  if (hint.isNotEmpty)
+                    Text(hint,
+                        style: TextStyle(
+                            fontSize: 11, color: Colors.grey.shade600)),
+                ],
+              ),
+            ),
+            if (selected)
+              const Icon(Icons.check_circle, color: kNyqAccent, size: 20),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// [shopAddress] is "{shop name}, {city}" - the real place the goods come
+/// from. Collecting and delivery both send it as pickup_address, and a
+/// collection sends it as delivery_address too. The old hard-coded
+/// 'Freetown Central Market' is gone.
+Future<void> showProductCheckout(
+  BuildContext context, {
+  required dynamic product,
+  required Map<String, dynamic>? buyer,
+  required Future<void> Function() onBuyerChanged,
+  required String shopAddress,
+}) async {
+  if (buyer == null) {
+    final guest = await guestSignupFlow(context);
+    if (guest == null || !context.mounted) return;
+    await onBuyerChanged();
+    buyer = guest;
+  }
+  if (!context.mounted) return;
+  // buyer is non-null here: either it was passed, or the guest flow above
+  // returned one and we bailed out if it did not.
+  final me = buyer;
+
+  double? agreedOffer;
+  try {
+    final u = await UserSession.load();
+    final res = await http.get(
+      Uri.parse('$baseUrl/products/${product['id']}/my-offer'),
+      headers: {
+        'x-api-key': apiKey,
+        'Authorization': 'Bearer ${u?['token'] ?? ''}',
+      },
+    ).timeout(const Duration(seconds: 8));
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final o = jsonDecode(res.body)['offer'];
+      if (o is Map && o['amount_sle'] != null) {
+        agreedOffer = (o['amount_sle'] as num).toDouble();
+      }
+    }
+  } catch (_) {
+    if (context.mounted) showNetworkError(context, 'products');
+  }
+  if (!context.mounted) return;
+
+  String paymentMethod = 'cash_on_delivery';
+  String shopPaymentMethod = 'orange_money';
+  String workerPaymentMethod = 'cash_on_delivery';
+  bool collectInStore = false;
+  final deliveryController = TextEditingController();
+  final offerController = TextEditingController(text: '25');
+  final agreedController = TextEditingController(
+      text: (agreedOffer ?? (product['price_sle'] ?? 0)).toString());
+
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (context, setDialogState) => AlertDialog(
+        backgroundColor: Colors.white,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text('Buy ${product['title']}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Price: SLE ${product['price_sle']}'),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Collect from Shop'),
+                subtitle: const Text('No delivery fee'),
+                value: collectInStore,
+                onChanged: (v) => setDialogState(() => collectInStore = v),
+              ),
+              const SizedBox(height: 6),
+              if (!collectInStore) ...[
+                TextField(
+                  controller: offerController,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setDialogState(() {}),
+                  decoration: checkoutField('Delivery Offer (SLE)',
+                      helper: 'Offer what the delivery is worth to you'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: deliveryController,
+                  decoration: checkoutField('Delivery Address'),
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: agreedController,
+                keyboardType: TextInputType.number,
+                readOnly: agreedOffer != null,
+                onChanged: (_) => setDialogState(() {}),
+                decoration: checkoutField(
+                  'Agreed Price (SLE)',
+                  helper: agreedOffer != null
+                      ? 'You agreed to SLE ${agreedOffer.toStringAsFixed(0)} in chat with the seller.'
+                      : 'Change this if you agreed a deal in chat',
+                ).copyWith(
+                  helperStyle: agreedOffer != null
+                      ? const TextStyle(
+                          color: kNyqGreen, fontWeight: FontWeight.w600)
+                      : null,
+                  suffixIcon: agreedOffer != null
+                      ? const Icon(Icons.lock_outline,
+                          size: 18, color: kNyqGreen)
+                      : null,
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (!collectInStore) ...[
+                Row(
+                  children: [
+                    const Text('Item Price', style: TextStyle(fontSize: 13)),
+                    const Spacer(),
+                    Text('SLE ${checkoutAgreedPrice(product, agreedController)}',
+                        style: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700)),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    const Text('Delivery Offer',
+                        style: TextStyle(fontSize: 13)),
+                    const Spacer(),
+                    Text(
+                        'SLE ${(double.tryParse(offerController.text.trim()) ?? 25).toStringAsFixed(0)}',
+                        style: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700)),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text(
+                    'Pay Shop (SLE ${checkoutAgreedPrice(product, agreedController)})',
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                checkoutPayCard(shopPaymentMethod, 'orange_money',
+                    'Orange Money', Icons.smartphone, '*144#',
+                    (v) => setDialogState(() => shopPaymentMethod = v)),
+                checkoutPayCard(shopPaymentMethod, 'africell_money',
+                    'Afrimoney', Icons.phone_android, '*161#',
+                    (v) => setDialogState(() => shopPaymentMethod = v)),
+                checkoutPayCard(shopPaymentMethod, 'shop_on_pickup',
+                    'Shop is paid on pickup', Icons.handshake_outlined,
+                    'Worker pays the shop and collects the total from you',
+                    (v) => setDialogState(() => shopPaymentMethod = v)),
+                const SizedBox(height: 16),
+                Text(
+                    'Pay Job Worker (SLE ${(double.tryParse(offerController.text.trim()) ?? 25).toStringAsFixed(0)})',
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                checkoutPayCard(workerPaymentMethod, 'cash_on_delivery',
+                    'Cash on Delivery', Icons.payments_outlined,
+                    'Pay the worker when the goods arrive',
+                    (v) => setDialogState(() => workerPaymentMethod = v)),
+                checkoutPayCard(workerPaymentMethod, 'orange_money',
+                    'Orange Money', Icons.smartphone, '*144#',
+                    (v) => setDialogState(() => workerPaymentMethod = v)),
+                checkoutPayCard(workerPaymentMethod, 'africell_money',
+                    'Afrimoney', Icons.phone_android, '*161#',
+                    (v) => setDialogState(() => workerPaymentMethod = v)),
+              ] else ...[
+                // Collecting pays the shop cash - the delivery branch pays the
+                // shop electronically. That coupling is unchanged; it is
+                // reported for a later decision, not redesigned here.
+                checkoutPayCard(paymentMethod, 'cash_on_delivery',
+                    'Cash at Shop', Icons.payments_outlined,
+                    'Pay the seller when you collect',
+                    (v) => setDialogState(() => paymentMethod = v)),
+                checkoutPayCard(paymentMethod, 'orange_money', 'Orange Money',
+                    Icons.smartphone, '*144#',
+                    (v) => setDialogState(() => paymentMethod = v)),
+                checkoutPayCard(paymentMethod, 'africell_money', 'Afrimoney',
+                    Icons.phone_android, '*161#',
+                    (v) => setDialogState(() => paymentMethod = v)),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: kNyqAccent,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+              ),
+              onPressed: () async {
+                if (!collectInStore && deliveryController.text.isEmpty) {
+                  return;
+                }
+                final response = await http.post(
+                  Uri.parse('$baseUrl/orders/'),
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'x-api-key': apiKey,
+                  },
+                  body: jsonEncode({
+                    'customer_id': me['id'],
+                    'merchant_id': product['merchant_id'],
+                    'product_id': product['id'],
+                    'pickup_address': shopAddress,
+                    'delivery_address':
+                        collectInStore ? shopAddress : deliveryController.text,
+                    'delivery_fee_sle': collectInStore
+                        ? 0.0
+                        : (double.tryParse(offerController.text.trim()) ??
+                            25.0),
+                    'delivery_offer': collectInStore
+                        ? null
+                        : (double.tryParse(offerController.text.trim()) ??
+                            25.0),
+                    'requires_delivery': !collectInStore,
+                    'agreed_price':
+                        checkoutAgreedPrice(product, agreedController),
+                    'payment_method':
+                        collectInStore ? paymentMethod : shopPaymentMethod,
+                    'worker_payment_method':
+                        collectInStore ? null : workerPaymentMethod,
+                  }),
+                );
+                var newOrderId = '';
+                try {
+                  final decoded = jsonDecode(response.body);
+                  if (decoded is Map) {
+                    final ord = decoded['order'];
+                    if (ord is Map && ord['id'] != null) {
+                      newOrderId = ord['id'].toString();
+                    } else if (decoded['id'] != null) {
+                      newOrderId = decoded['id'].toString();
+                    }
+                  }
+                } catch (_) {
+                  if (context.mounted) {
+                    showNetworkError(context, 'your orders');
+                  }
+                }
+                if (!context.mounted) return;
+                Navigator.pop(ctx);
+                final shopMethod =
+                    collectInStore ? paymentMethod : shopPaymentMethod;
+                if (shopMethod == 'orange_money' ||
+                    shopMethod == 'africell_money') {
+                  final shopPhone =
+                      (product['shop_phone'] ?? '+232 78 839002').toString();
+                  showMobileMoneyInstructions(
+                    context,
+                    method: shopMethod,
+                    shopPhone: shopPhone,
+                    total:
+                        '${checkoutAgreedPrice(product, agreedController)}',
+                    orderRef: 'NYG-$newOrderId',
+                  );
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content:
+                            Text('Order placed! A job worker will be assigned.')),
+                  );
+                }
+              },
+              child: const Text('Confirm Order'),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
 class ShopPageScreen extends StatefulWidget {
   final Map<String, dynamic> shop;
@@ -17153,71 +17529,109 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
         ),
       );
 
-  Widget _menuItemRow(Map<String, dynamic> p) {
+  Widget _menuItemRow(Map<String, dynamic> p, {bool ownerTools = false}) {
     final title = (p['title'] ?? '').toString();
     final desc = (p['description'] ?? '').toString().trim();
     final price = (p['price_sle'] as num?)?.toDouble() ?? 0;
+    final photos = productPhotos(p);
+    final photo = photos.isEmpty ? '' : photos.first;
+
+    // Fixed-size thumb, flexible text column, no fixed row height: survives
+    // 1.5x zoom and a missing or broken image.
+    final Widget thumb = Container(
+      width: 56,
+      height: 56,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F1F1),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: photo.isEmpty
+          ? Icon(Icons.restaurant_outlined,
+              size: 22, color: Colors.grey.shade400)
+          : Image.network(
+              photo,
+              width: 56,
+              height: 56,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => Icon(Icons.restaurant_outlined,
+                  size: 22, color: Colors.grey.shade400),
+            ),
+    );
+
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
       decoration: BoxDecoration(
         color: Colors.white.withAlpha(235),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: const Color(0xFFEFE9E0)),
       ),
-      child: Column(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Text(
-                    title,
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: _pageTextColour)),
-              ),
-              const SizedBox(width: 8),
-              Text('SLE ${_sleAmount(price)}',
-                  style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      // Page text, not the header tint: on a pale shop theme
-                      // the tint made the price nearly invisible.
-                      color: _pageTextColour)),
-            ],
-          ),
-          if (desc.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            Text(desc,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-          ],
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              if (_isOwner)
-                TextButton.icon(
-                  onPressed: () => _showEditProductDialog(p),
-                  icon: const Icon(Icons.edit_outlined, size: 16),
-                  label: const Text('Edit'),
+          thumb,
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Flexible(
+                      child: Text(
+                          title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: _pageTextColour)),
+                    ),
+                    const SizedBox(width: 8),
+                    Text('SLE ${_sleAmount(price)}',
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            // Page text, not the header tint: on a pale shop
+                            // theme the tint made the price nearly invisible.
+                            color: _pageTextColour)),
+                  ],
                 ),
-              const Spacer(),
-              // One item, one order. There is deliberately no basket here.
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: _headerColour,
-                  foregroundColor: _headerTextColour,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                if (desc.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(desc,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                ],
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    if (ownerTools)
+                      TextButton.icon(
+                        onPressed: () => _showEditProductDialog(p),
+                        icon: const Icon(Icons.edit_outlined, size: 16),
+                        label: const Text('Edit'),
+                      ),
+                    const Spacer(),
+                    // One item, one order. There is deliberately no basket.
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _headerColour,
+                        foregroundColor: _headerTextColour,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 18, vertical: 8),
+                      ),
+                      onPressed: () => _showCheckout(p),
+                      child: const Text('Buy'),
+                    ),
+                  ],
                 ),
-                onPressed: () => _showCheckout(p),
-                child: const Text('Buy'),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -17254,20 +17668,9 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
         ),
       );
 
-  Widget _buildMenuBody() {
-    final owner = _isOwner;
-    if (products.isEmpty) {
-      return EmptyState(
-        icon: Icons.restaurant_menu,
-        title: 'Menu coming soon',
-        message: owner
-            ? 'Add your first dish to publish the menu.'
-            : 'This kitchen has not published its menu yet.',
-        actionLabel: owner ? 'Add Product' : 'Message',
-        onAction: owner ? _showAddItemDialog : _messageFromMenu,
-      );
-    }
-
+  /// Grouped menu rows, shared by the restaurant page and the hotel page.
+  /// [ownerTools] adds the untagged banner and the per-row Edit action.
+  List<Widget> _menuSections({required bool ownerTools}) {
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final p in products) {
       final m = Map<String, dynamic>.from(p as Map);
@@ -17290,16 +17693,34 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
         .where((p) => (p['menu_section'] ?? '').toString().trim().isEmpty)
         .toList();
 
+    return [
+      if (ownerTools && untagged.isNotEmpty)
+        _untaggedBanner(untagged.length, untagged.first),
+      for (final section in order) ...[
+        _menuSectionHeader(section, groups[section]!.length),
+        for (final p in groups[section]!)
+          _menuItemRow(p, ownerTools: ownerTools),
+      ],
+    ];
+  }
+
+  Widget _buildMenuBody() {
+    final owner = _isOwner;
+    if (products.isEmpty) {
+      return EmptyState(
+        icon: Icons.restaurant_menu,
+        title: 'Menu coming soon',
+        message: owner
+            ? 'Add your first dish to publish the menu.'
+            : 'This kitchen has not published its menu yet.',
+        actionLabel: owner ? 'Add Product' : 'Message',
+        onAction: owner ? _showAddItemDialog : _messageFromMenu,
+      );
+    }
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(10, 6, 10, 24),
-      children: [
-        if (owner && untagged.isNotEmpty)
-          _untaggedBanner(untagged.length, untagged.first),
-        for (final section in order) ...[
-          _menuSectionHeader(section, groups[section]!.length),
-          for (final p in groups[section]!) _menuItemRow(p),
-        ],
-      ],
+      children: _menuSections(ownerTools: owner),
     );
   }
 
@@ -17322,9 +17743,13 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
           ),
           items: const [
             DropdownMenuItem(value: '', child: Text('Not set')),
+            DropdownMenuItem(value: 'Breakfast', child: Text('Breakfast')),
             DropdownMenuItem(value: 'Starters', child: Text('Starters')),
             DropdownMenuItem(value: 'Mains', child: Text('Mains')),
+            DropdownMenuItem(
+                value: 'Lunch & Dinner', child: Text('Lunch & Dinner')),
             DropdownMenuItem(value: 'Drinks', child: Text('Drinks')),
+            DropdownMenuItem(value: 'Beverages', child: Text('Beverages')),
             DropdownMenuItem(value: 'Desserts', child: Text('Desserts')),
             DropdownMenuItem(value: 'Sides', child: Text('Sides')),
             DropdownMenuItem(value: 'Custom...', child: Text('Custom...')),
@@ -17491,15 +17916,10 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
     );
   }
 
-  /// Hotels get a room action and a breakfast menu - never the product grid.
+  /// Hotels get the room action plus the same menu sections. The hero is not
+  /// built by _buildMenuBody() on purpose: that page's empty state would
+  /// replace the whole body and hide the only action a hotel has.
   Widget _buildHotelBody() {
-    final breakfast = products
-        .map((p) => Map<String, dynamic>.from(p as Map))
-        .where((p) =>
-            (p['menu_section'] ?? '').toString().trim().toLowerCase() ==
-            'breakfast')
-        .toList();
-
     return ListView(
       padding: const EdgeInsets.fromLTRB(10, 10, 10, 24),
       children: [
@@ -17521,14 +17941,16 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
         const SizedBox(height: 6),
         Text('The hotel confirms every room request.',
             style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
-        if (breakfast.isNotEmpty) ...[
-          _menuSectionHeader('Breakfast', breakfast.length),
-          for (final p in breakfast) _menuItemRow(p),
-        ] else ...[
-          const SizedBox(height: 20),
-          Text('No breakfast menu yet.',
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-        ],
+        if (products.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 20),
+            child: Text(
+                _isOwner
+                    ? 'No dishes yet. Add one below to start the menu.'
+                    : 'Menu coming soon.',
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+          ),
+        ..._menuSections(ownerTools: _isOwner),
       ],
     );
   }
@@ -18057,404 +18479,18 @@ class _ShopPageScreenState extends State<ShopPageScreen> {
     }
   }
 
-  double _agreed(dynamic product, TextEditingController c) {
-    final typed = double.tryParse(c.text.trim());
-    if (typed != null && typed > 0) return typed;
-    return (product['price_sle'] as num? ?? 0).toDouble();
-  }
-
-  Widget _payCard(String current, String value, String label, IconData icon,
-      String hint, ValueChanged<String> onPick) {
-    final selected = current == value;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => onPick(value),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color:
-                selected ? kNyqAccent.withAlpha(18) : const Color(0xFFF7F7F7),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: selected ? kNyqAccent : Colors.grey.shade300,
-              width: selected ? 2 : 1,
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(icon,
-                  size: 22,
-                  color: selected ? kNyqAccent : Colors.grey.shade600),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(label,
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14,
-                            color: selected ? kNyqAccent : kNyqInk)),
-                    if (hint.isNotEmpty)
-                      Text(hint,
-                          style: TextStyle(
-                              fontSize: 11, color: Colors.grey.shade600)),
-                  ],
-                ),
-              ),
-              if (selected)
-                const Icon(Icons.check_circle, color: kNyqAccent, size: 20),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _showCheckout(dynamic product) async {
-    if (_currentUser == null) {
-      final guest = await guestSignupFlow(context);
-      if (guest == null || !mounted) return;
-      widget.onUserChanged?.call();
-      await _loadUser();
-    }
-
-    if (!mounted) return;
-
-    double? agreedOffer;
-    try {
-      final u = await UserSession.load();
-      final res = await http.get(
-        Uri.parse('$baseUrl/products/${product['id']}/my-offer'),
-        headers: {
-          'x-api-key': apiKey,
-          'Authorization': 'Bearer ${u?['token'] ?? ''}',
-        },
-      ).timeout(const Duration(seconds: 8));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final o = jsonDecode(res.body)['offer'];
-        if (o is Map && o['amount_sle'] != null) {
-          agreedOffer = (o['amount_sle'] as num).toDouble();
-        }
-      }
-    } catch (_) {
-        showNetworkError(context, 'products');
-      }
-
-    String paymentMethod = 'cash_on_delivery';
-    String shopPaymentMethod = 'orange_money';
-    String workerPaymentMethod = 'cash_on_delivery';
-    bool collectInStore = false;
-    final deliveryController = TextEditingController();
-    final offerController = TextEditingController(text: '25');
-    final agreedController = TextEditingController(
-        text: (agreedOffer ?? (product['price_sle'] ?? 0)).toString());
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: Colors.white,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-          contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-          actionsPadding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24)),
-          title: Text('Buy ${product['title']}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-              Text('Price: SLE ${product['price_sle']}'),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Collect from Shop'),
-                subtitle: const Text('No delivery fee'),
-                value: collectInStore,
-                onChanged: (v) => setDialogState(() => collectInStore = v),
-              ),
-              const SizedBox(height: 6),
-              if (!collectInStore) ...[
-                TextField(
-                  controller: offerController,
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => setDialogState(() {}),
-                  decoration: InputDecoration(
-                    labelText: 'Delivery Offer (SLE)',
-                    helperText: 'Offer what the delivery is worth to you',
-                    filled: true,
-                    fillColor: const Color(0xFFF5F5F5),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide:
-                          const BorderSide(color: kNyqAccent, width: 1.5),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: deliveryController,
-                  decoration: InputDecoration(
-                    labelText: 'Delivery Address',
-                    filled: true,
-                    fillColor: const Color(0xFFF5F5F5),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide:
-                          const BorderSide(color: kNyqAccent, width: 1.5),
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              TextField(
-                controller: agreedController,
-                keyboardType: TextInputType.number,
-                readOnly: agreedOffer != null,
-                onChanged: (_) => setDialogState(() {}),
-                decoration: InputDecoration(
-                  labelText: 'Agreed Price (SLE)',
-                  helperText: agreedOffer != null
-                      ? 'You agreed to SLE ${agreedOffer.toStringAsFixed(0)} in chat with the seller.'
-                      : 'Change this if you agreed a deal in chat',
-                  helperMaxLines: 2,
-                  helperStyle: agreedOffer != null
-                      ? const TextStyle(
-                          color: kNyqGreen,
-                          fontWeight: FontWeight.w600)
-                      : null,
-                  suffixIcon: agreedOffer != null
-                      ? const Icon(Icons.lock_outline,
-                          size: 18, color: kNyqGreen)
-                      : null,
-                  filled: true,
-                  fillColor: const Color(0xFFF5F5F5),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide:
-                        const BorderSide(color: kNyqAccent, width: 1.5),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (!collectInStore) ...[
-                Row(
-                  children: [
-                    const Text('Item Price', style: TextStyle(fontSize: 13)),
-                    const Spacer(),
-                    Text('SLE ${_agreed(product, agreedController)}',
-                        style: const TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700)),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    const Text('Delivery Offer',
-                        style: TextStyle(fontSize: 13)),
-                    const Spacer(),
-                    Text(
-                        'SLE ${(double.tryParse(offerController.text.trim()) ?? 25).toStringAsFixed(0)}',
-                        style: const TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700)),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text('Pay Shop (SLE ${_agreed(product, agreedController)})',
-                    style: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                _payCard(
-                    shopPaymentMethod,
-                    'orange_money',
-                    'Orange Money',
-                    Icons.smartphone,
-                    '*144#',
-                    (v) => setDialogState(() => shopPaymentMethod = v)),
-                _payCard(
-                    shopPaymentMethod,
-                    'africell_money',
-                    'Afrimoney',
-                    Icons.phone_android,
-                    '*161#',
-                    (v) => setDialogState(() => shopPaymentMethod = v)),
-                _payCard(
-                    shopPaymentMethod,
-                    'shop_on_pickup',
-                    'Shop is paid on pickup',
-                    Icons.handshake_outlined,
-                    'Worker pays the shop and collects the total from you',
-                    (v) => setDialogState(() => shopPaymentMethod = v)),
-                const SizedBox(height: 16),
-                Text(
-                    'Pay Job Worker (SLE ${(double.tryParse(offerController.text.trim()) ?? 25).toStringAsFixed(0)})',
-                    style: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                _payCard(
-                    workerPaymentMethod,
-                    'cash_on_delivery',
-                    'Cash on Delivery',
-                    Icons.payments_outlined,
-                    'Pay the worker when the goods arrive',
-                    (v) => setDialogState(() => workerPaymentMethod = v)),
-                _payCard(
-                    workerPaymentMethod,
-                    'orange_money',
-                    'Orange Money',
-                    Icons.smartphone,
-                    '*144#',
-                    (v) => setDialogState(() => workerPaymentMethod = v)),
-                _payCard(
-                    workerPaymentMethod,
-                    'africell_money',
-                    'Afrimoney',
-                    Icons.phone_android,
-                    '*161#',
-                    (v) => setDialogState(() => workerPaymentMethod = v)),
-              ] else ...[
-                _payCard(
-                    paymentMethod,
-                    'cash_on_delivery',
-                    'Cash at Shop',
-                    Icons.payments_outlined,
-                    'Pay the seller when you collect',
-                    (v) => setDialogState(() => paymentMethod = v)),
-                _payCard(
-                    paymentMethod,
-                    'orange_money',
-                    'Orange Money',
-                    Icons.smartphone,
-                    '*144#',
-                    (v) => setDialogState(() => paymentMethod = v)),
-                _payCard(
-                    paymentMethod,
-                    'africell_money',
-                    'Afrimoney',
-                    Icons.phone_android,
-                    '*161#',
-                    (v) => setDialogState(() => paymentMethod = v)),
-              ],
-            ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: kNyqAccent,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-                onPressed: () async {
-                if (!collectInStore && deliveryController.text.isEmpty) {
-                  return;
-                }
-                final response = await http.post(
-                  Uri.parse('$baseUrl/orders/'),
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': apiKey,
-                  },
-                  body: jsonEncode({
-                    'customer_id': _currentUser!['id'],
-                    'merchant_id': product['merchant_id'],
-                    'product_id': product['id'],
-                    'pickup_address': 'Freetown Central Market',
-                    'delivery_address': collectInStore
-                        ? 'Collect from shop'
-                        : deliveryController.text,
-                    'delivery_fee_sle': collectInStore
-                        ? 0.0
-                        : (double.tryParse(offerController.text.trim()) ?? 25.0),
-                    'delivery_offer': collectInStore
-                        ? null
-                        : (double.tryParse(offerController.text.trim()) ?? 25.0),
-                    'requires_delivery': !collectInStore,
-                    'agreed_price': _agreed(product, agreedController),
-                    'payment_method':
-                        collectInStore ? paymentMethod : shopPaymentMethod,
-                    'worker_payment_method':
-                        collectInStore ? null : workerPaymentMethod,
-                  }),
-                );
-                var newOrderId = '';
-                try {
-                  final decoded = jsonDecode(response.body);
-                  if (decoded is Map) {
-                    final ord = decoded['order'];
-                    if (ord is Map && ord['id'] != null) {
-                      newOrderId = ord['id'].toString();
-                    } else if (decoded['id'] != null) {
-                      newOrderId = decoded['id'].toString();
-                    }
-                  }
-                } catch (_) {
-        showNetworkError(context, 'your orders');
-      }
-                if (mounted) {
-                  Navigator.pop(ctx);
-                  final shopMethod =
-                      collectInStore ? paymentMethod : shopPaymentMethod;
-                  if (shopMethod == 'orange_money' ||
-                      shopMethod == 'africell_money') {
-                    final shopPhone =
-                        (product['shop_phone'] ?? '+232 78 839002').toString();
-                    showMobileMoneyInstructions(
-                      context,
-                      method: shopMethod,
-                      shopPhone: shopPhone,
-                      total: '${_agreed(product, agreedController)}',
-                      orderRef: 'NYG-$newOrderId',
-                    );
-                  } else {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content:
-                              Text('Order placed! A job worker will be assigned.')),
-                    );
-                  }
-                }
-              },
-                child: const Text('Confirm Order'),
-              ),
-            ),
-          ],
-        ),
-      ),
+    final name = (shop['shop_name'] ?? 'Shop').toString().trim();
+    final city = (shop['city'] ?? '').toString().trim();
+    await showProductCheckout(
+      context,
+      product: product,
+      buyer: _currentUser,
+      onBuyerChanged: () async {
+        widget.onUserChanged?.call();
+        await _loadUser();
+      },
+      shopAddress: city.isEmpty ? name : '$name, $city',
     );
   }
 
@@ -20125,404 +20161,17 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     return false;
   }
 
-  double _agreed(dynamic product, TextEditingController c) {
-    final typed = double.tryParse(c.text.trim());
-    if (typed != null && typed > 0) return typed;
-    return (product['price_sle'] as num? ?? 0).toDouble();
-  }
-
-  Widget _payCard(String current, String value, String label, IconData icon,
-      String hint, ValueChanged<String> onPick) {
-    final selected = current == value;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => onPick(value),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color:
-                selected ? kNyqAccent.withAlpha(18) : const Color(0xFFF7F7F7),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: selected ? kNyqAccent : Colors.grey.shade300,
-              width: selected ? 2 : 1,
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(icon,
-                  size: 22,
-                  color: selected ? kNyqAccent : Colors.grey.shade600),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(label,
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14,
-                            color: selected ? kNyqAccent : kNyqInk)),
-                    if (hint.isNotEmpty)
-                      Text(hint,
-                          style: TextStyle(
-                              fontSize: 11, color: Colors.grey.shade600)),
-                  ],
-                ),
-              ),
-              if (selected)
-                const Icon(Icons.check_circle, color: kNyqAccent, size: 20),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _showCheckout(dynamic product) async {
-    var buyer = widget.currentUser;
-    if (buyer == null) {
-      final guest = await guestSignupFlow(context);
-      if (guest == null || !mounted) return;
-      widget.onUserChanged();
-      buyer = guest;
-    }
-    if (!mounted) return;
-
-    double? agreedOffer;
-    try {
-      final u = await UserSession.load();
-      final res = await http.get(
-        Uri.parse('$baseUrl/products/${product['id']}/my-offer'),
-        headers: {
-          'x-api-key': apiKey,
-          'Authorization': 'Bearer ${u?['token'] ?? ''}',
-        },
-      ).timeout(const Duration(seconds: 8));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final o = jsonDecode(res.body)['offer'];
-        if (o is Map && o['amount_sle'] != null) {
-          agreedOffer = (o['amount_sle'] as num).toDouble();
-        }
-      }
-    } catch (_) {
-        showNetworkError(context, 'products');
-      }
-
-    String paymentMethod = 'cash_on_delivery';
-    String shopPaymentMethod = 'orange_money';
-    String workerPaymentMethod = 'cash_on_delivery';
-    bool collectInStore = false;
-    final deliveryController = TextEditingController();
-    final offerController = TextEditingController(text: '25');
-    final agreedController = TextEditingController(
-        text: (agreedOffer ?? (product['price_sle'] ?? 0)).toString());
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: Colors.white,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-          contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-          actionsPadding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24)),
-          title: Text('Buy ${product['title']}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-              Text('Price: SLE ${product['price_sle']}'),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Collect from Shop'),
-                subtitle: const Text('No delivery fee'),
-                value: collectInStore,
-                onChanged: (v) => setDialogState(() => collectInStore = v),
-              ),
-              const SizedBox(height: 6),
-              if (!collectInStore) ...[
-                TextField(
-                  controller: offerController,
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => setDialogState(() {}),
-                  decoration: InputDecoration(
-                    labelText: 'Delivery Offer (SLE)',
-                    helperText: 'Offer what the delivery is worth to you',
-                    filled: true,
-                    fillColor: const Color(0xFFF5F5F5),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide:
-                          const BorderSide(color: kNyqAccent, width: 1.5),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: deliveryController,
-                  decoration: InputDecoration(
-                    labelText: 'Delivery Address',
-                    filled: true,
-                    fillColor: const Color(0xFFF5F5F5),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide:
-                          const BorderSide(color: kNyqAccent, width: 1.5),
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              TextField(
-                controller: agreedController,
-                keyboardType: TextInputType.number,
-                readOnly: agreedOffer != null,
-                onChanged: (_) => setDialogState(() {}),
-                decoration: InputDecoration(
-                  labelText: 'Agreed Price (SLE)',
-                  helperText: agreedOffer != null
-                      ? 'You agreed to SLE ${agreedOffer.toStringAsFixed(0)} in chat with the seller.'
-                      : 'Change this if you agreed a deal in chat',
-                  helperMaxLines: 2,
-                  helperStyle: agreedOffer != null
-                      ? const TextStyle(
-                          color: kNyqGreen,
-                          fontWeight: FontWeight.w600)
-                      : null,
-                  suffixIcon: agreedOffer != null
-                      ? const Icon(Icons.lock_outline,
-                          size: 18, color: kNyqGreen)
-                      : null,
-                  filled: true,
-                  fillColor: const Color(0xFFF5F5F5),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide:
-                        const BorderSide(color: kNyqAccent, width: 1.5),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (!collectInStore) ...[
-                Row(
-                  children: [
-                    const Text('Item Price', style: TextStyle(fontSize: 13)),
-                    const Spacer(),
-                    Text('SLE ${_agreed(product, agreedController)}',
-                        style: const TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700)),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    const Text('Delivery Offer',
-                        style: TextStyle(fontSize: 13)),
-                    const Spacer(),
-                    Text(
-                        'SLE ${(double.tryParse(offerController.text.trim()) ?? 25).toStringAsFixed(0)}',
-                        style: const TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700)),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text('Pay Shop (SLE ${_agreed(product, agreedController)})',
-                    style: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                _payCard(
-                    shopPaymentMethod,
-                    'orange_money',
-                    'Orange Money',
-                    Icons.smartphone,
-                    '*144#',
-                    (v) => setDialogState(() => shopPaymentMethod = v)),
-                _payCard(
-                    shopPaymentMethod,
-                    'africell_money',
-                    'Afrimoney',
-                    Icons.phone_android,
-                    '*161#',
-                    (v) => setDialogState(() => shopPaymentMethod = v)),
-                _payCard(
-                    shopPaymentMethod,
-                    'shop_on_pickup',
-                    'Shop is paid on pickup',
-                    Icons.handshake_outlined,
-                    'Worker pays the shop and collects the total from you',
-                    (v) => setDialogState(() => shopPaymentMethod = v)),
-                const SizedBox(height: 16),
-                Text(
-                    'Pay Job Worker (SLE ${(double.tryParse(offerController.text.trim()) ?? 25).toStringAsFixed(0)})',
-                    style: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                _payCard(
-                    workerPaymentMethod,
-                    'cash_on_delivery',
-                    'Cash on Delivery',
-                    Icons.payments_outlined,
-                    'Pay the worker when the goods arrive',
-                    (v) => setDialogState(() => workerPaymentMethod = v)),
-                _payCard(
-                    workerPaymentMethod,
-                    'orange_money',
-                    'Orange Money',
-                    Icons.smartphone,
-                    '*144#',
-                    (v) => setDialogState(() => workerPaymentMethod = v)),
-                _payCard(
-                    workerPaymentMethod,
-                    'africell_money',
-                    'Afrimoney',
-                    Icons.phone_android,
-                    '*161#',
-                    (v) => setDialogState(() => workerPaymentMethod = v)),
-              ] else ...[
-                _payCard(
-                    paymentMethod,
-                    'cash_on_delivery',
-                    'Cash at Shop',
-                    Icons.payments_outlined,
-                    'Pay the seller when you collect',
-                    (v) => setDialogState(() => paymentMethod = v)),
-                _payCard(
-                    paymentMethod,
-                    'orange_money',
-                    'Orange Money',
-                    Icons.smartphone,
-                    '*144#',
-                    (v) => setDialogState(() => paymentMethod = v)),
-                _payCard(
-                    paymentMethod,
-                    'africell_money',
-                    'Afrimoney',
-                    Icons.phone_android,
-                    '*161#',
-                    (v) => setDialogState(() => paymentMethod = v)),
-              ],
-            ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: kNyqAccent,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-                onPressed: () async {
-                if (!collectInStore && deliveryController.text.isEmpty) {
-                  return;
-                }
-                final response = await http.post(
-                  Uri.parse('$baseUrl/orders/'),
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': apiKey,
-                  },
-                  body: jsonEncode({
-                    'customer_id': buyer!['id'],
-                    'merchant_id': product['merchant_id'],
-                    'product_id': product['id'],
-                    'pickup_address': 'Freetown Central Market',
-                    'delivery_address': collectInStore
-                        ? 'Collect from shop'
-                        : deliveryController.text,
-                    'delivery_fee_sle': collectInStore
-                        ? 0.0
-                        : (double.tryParse(offerController.text.trim()) ?? 25.0),
-                    'delivery_offer': collectInStore
-                        ? null
-                        : (double.tryParse(offerController.text.trim()) ?? 25.0),
-                    'requires_delivery': !collectInStore,
-                    'agreed_price': _agreed(product, agreedController),
-                    'payment_method':
-                        collectInStore ? paymentMethod : shopPaymentMethod,
-                    'worker_payment_method':
-                        collectInStore ? null : workerPaymentMethod,
-                  }),
-                );
-                var newOrderId = '';
-                try {
-                  final decoded = jsonDecode(response.body);
-                  if (decoded is Map) {
-                    final ord = decoded['order'];
-                    if (ord is Map && ord['id'] != null) {
-                      newOrderId = ord['id'].toString();
-                    } else if (decoded['id'] != null) {
-                      newOrderId = decoded['id'].toString();
-                    }
-                  }
-                } catch (_) {
-        showNetworkError(context, 'your orders');
-      }
-                if (mounted) {
-                  Navigator.pop(ctx);
-                  final shopMethod =
-                      collectInStore ? paymentMethod : shopPaymentMethod;
-                  if (shopMethod == 'orange_money' ||
-                      shopMethod == 'africell_money') {
-                    final shopPhone =
-                        (product['shop_phone'] ?? '+232 78 839002').toString();
-                    showMobileMoneyInstructions(
-                      context,
-                      method: shopMethod,
-                      shopPhone: shopPhone,
-                      total: '${_agreed(product, agreedController)}',
-                      orderRef: 'NYG-$newOrderId',
-                    );
-                  } else {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content:
-                              Text('Order placed! A job worker will be assigned.')),
-                    );
-                  }
-                }
-              },
-                child: const Text('Confirm Order'),
-              ),
-            ),
-          ],
-        ),
-      ),
+    final name = (product['shop_name'] ?? 'Shop').toString().trim();
+    final city = (product['shop_city'] ?? '').toString().trim();
+    await showProductCheckout(
+      context,
+      product: product,
+      buyer: widget.currentUser,
+      onBuyerChanged: () async {
+        widget.onUserChanged();
+      },
+      shopAddress: city.isEmpty ? name : '$name, $city',
     );
   }
 
